@@ -1,0 +1,46 @@
+# References
+
+> Scope: companion to the XD-G4800 / DATAPLUS 10 / DY800 (BIOS 01.00,
+> OS 01.00) architecture notes. Linked material is public cross-model
+> documentation and hardware manuals.
+
+## Related projects `[DOC]`
+
+- **Dataplux** — DATAPLUS 10 platform and board documentation, hardware-verified
+  on XD-Y6500 / XD-JTY6030 (CY761 / CY762):
+  <https://github.com/kuroma6666/exword-dataplux>
+- **libdataplus** — DATAPLUS add-in SDK headers and libraries:
+  <https://github.com/brijohn/libdataplus>
+- **DOOM-DP9** — DATAPLUS 9 reference implementation and linker/layout notes:
+  <https://github.com/SMB-Chan/DOOM-DP9>
+- **libexword** — host-side USB/OBEX tooling and protocol references:
+  <https://github.com/brijohn/libexword>
+- **exword-template** — add-in project template / build rules:
+  <https://github.com/brain-hackers/exword-template>
+
+## Renesas manuals `[DOC]`
+
+- **SH-4A Software Manual**, Rev. 1.50 (REJ09B0003-0150Z), October 2004:
+  <https://www.renesas.com/en/document/mas/sh-4a-software-manual>
+- **SH-4A Extended Functions Software Manual**, Rev. 2.00 (R01US0060EJ0200),
+  January 2013:
+  <https://www.renesas.com/en/document/mas/sh-4a-extended-functions-software-manual>
+- **SH7724 User's Manual: Hardware** (SH-MobileR2R), REJ09B0560-0100,
+  May 2010:
+  <https://www.renesas.com/en/document/mat/sh7724-users-manual-hardware>
+- **SH7734 User's Manual: Hardware**, Rev. 1.00 (R01UH0233EJ0100),
+  June 2012:
+  <https://www.renesas.com/en/document/mah/sh7734-users-manual-hardware>
+
+## Audio register-map comparison sources `[HYP]`
+
+These sources are used only to evaluate the AKM register-layout hypothesis in
+`05-audio.md`. They are not evidence that the XD-G4800 uses a particular AKM
+part.
+
+- **AKM AK4678** datasheet (official AKM PDF):
+  <https://www.akm.com/content/dam/documents/products/audio/audio-codec/ak4678ecb/ak4678ecb-en-datasheet.pdf>
+- **AKM AK4675** datasheet (public mirror):
+  <https://datasheet4u.com/pdf/1098705/AK4675.pdf>
+- **AKM AK4679** datasheet (public mirror):
+  <https://datasheet4u.com/pdf/798670/AK4679.pdf>

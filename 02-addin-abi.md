@@ -1,0 +1,129 @@
+# Add-in ABI and OS interface
+
+> Scope: XD-G4800 / DATAPLUS 10 / DY800, BIOS 01.00 (2016-12-09),
+> OS 01.00 (2016-12-16). Addresses and syscall/table offsets are specific to
+> this firmware version.
+
+## `.d01` container layout `[HW][STATIC][DOC]`
+
+- File header: 128 bytes.
+- Windows:
+  - TEXT base `0x70000000`; header occupies `0x70000000..0x7000007F`,
+    executable image starts at `0x70000080`.
+  - DATA base `0x74000000`; the first `0x4C` bytes are reserved, with
+    `*(uint32_t *)0x74000000` storing the OS syscall dispatcher address.
+  - DATA window length in the header is `0x00008000` bytes
+    (`0x74000000..0x74007FFF`).
+
+Header fields:
+
+| Offset | Size | Contents |
+|---:|---:|---|
+| `+0x00` | 16 | magic `CASIODICPLUGIN10` |
+| `+0x10` | — | module name (up to 6 characters from build `-m`) |
+| `+0x20` | 4 | u32 `1` |
+| `+0x28` | 4 | ASCII `L000` |
+| `+0x2C` | 4 | u32 TEXT base `0x70000000` |
+| `+0x30` | 4 | u32 DATA base `0x74000000` |
+| `+0x34` | 4 | u32 DATA length `0x00008000` |
+
+- The default linker layout places `.text` at `0x70000080`, `.data` at
+  `0x7400004C`, and `.bss` after `.data`.
+- Initialized `.data` is stored in the add-in image and copied to the DATA
+  window by startup code.
+- Add-in package metadata consists of `diction.htm`, `infodp3.htm` through
+  `infodp15.htm`, `infogt3.htm` through `infogt15.htm`, empty `fileinfo.cji`,
+  and one `<name>.d01`. `infogt*.htm` references the add-in module with
+  `addin="ON,<module>.d01"`.
+
+## Entry, exit and runtime state `[HW]`
+
+- Entry point is called with the invocation block pointer in `r4`.
+- Invocation block word 0 selects the invocation type:
+  - `1`: initialization call; return `-1`.
+  - `2`: normal invocation.
+- Normal completion returns `-2`. Other return values can cause relaunch or
+  hang.
+- At add-in entry:
+  - `SR = 0x40000100`: privileged mode, interrupts enabled, FPU enabled
+    (`FD=0`).
+  - `SP` is in the P1 stack region (`0x8D1FFF78` during normal invocation).
+  - Invocation block resides at `0x8C7C61B4`.
+  - Dispatcher pointer at `0x74000000` resolves to `0x8C5381C4`.
+- Files in the `drv0` root with the `.bin` extension are interpreted by the
+  OS as update packages.
+
+## Syscall dispatcher `[STATIC][HW]`
+
+`0x8C5381C4` implements the public syscall entry:
+
+```asm
+mov.l  @(0x0c,pc), r2   ; literal = 0x8C5B6DC0
+shll2  r0
+mov.l  @(r0,r2), r0
+jmp    @r0
+nop
+```
+
+- `r0` selects the syscall; arguments are passed in `r4..r7`; result is
+  returned in `r0`.
+- The dispatcher does not bounds-check `r0`.
+- Targets return to the caller's `PR` because dispatch uses `jmp @r0`.
+- Syscall table: `0x8C5B6DC0`, 586 unique 32-bit entries (`0x00..0x249`),
+  `0x928` bytes, ending at `0x8C5B76E8`. Entry addresses fall in
+  `0x8C40717E..0x8C55BFFE`.
+- Add-in code obtains the dispatcher through `*(0x74000000)`, not a hardcoded
+  address.
+
+### Verified syscalls `[HW][STATIC]`
+
+| Number | Interface | Observed behavior |
+|---:|---|---|
+| `0x01` | screen refresh | `r4=-48`, `r5=0`, `r6=528`, `r7=320` refreshes the 528×320 panel |
+| `0x34` | `sys_create(path, mode)` | returns 0 on success; fails if path exists; `mode=1` = file, `mode=5` = directory |
+| `0x37` | `sys_open(path, accmode)` | `accmode=1` read, `2` write; returns file descriptor or negative |
+| `0x38` | `sys_close(fd)` | closes descriptor |
+| `0x3C` | `sys_read(fd, buf, len)` | returns bytes read |
+| `0x3D` | `sys_write(fd, buf, len)` | returns bytes written |
+| `0x67` | `sys_strlen(const char *)` | returns string length |
+
+- Native path syntax uses `\\drv0\name`. In USB Library mode `drv0` is
+  `\_INTERNAL_00\`.
+- Static target resolution for the file API:
+  - `0x34` → `0x8C4AA120`
+  - `0x37` → `0x8C4AA1B8`
+  - `0x38` → `0x8C4AA346`
+  - `0x3A` → `0x8C4AA4F8`
+  - `0x3C` → `0x8C4AA5F0`
+  - `0x3D` → `0x8C4AA70A`
+- `0x3A` (`get_filesize`) is present in the table; its runtime behavior is
+  not documented here.
+
+## Internal P1 gateway stubs `[STATIC]`
+
+- 17 stubs occupy `0x8C004000..0x8C00410F`, one every 16 bytes.
+- Stub format:
+
+  ```asm
+  mov.l  <table>, r2
+  shll2  r0
+  mov.l  @(r0,r2), r0
+  jmp    @r0
+  nop
+  ```
+
+- Stubs are internal P1 dispatch gates with no bounds metadata; tables are
+  packed consecutively in rodata.
+- Table for stub `0x8C004010`: `0x8C175D14`; its first seven entries form the
+  system-sound/volume control interface documented in `05-audio.md`.
+- Other gateways dispatch to internal UI, string, display, file and middleware
+  routines.
+
+## Exception and interrupt entry `[STATIC][DOC]`
+
+- `VBR` in firmware: `0x8C0B2808`.
+- General handler: `0x8C0B2908`.
+- The general handler saves `SSR`, `SPC`, `FPSCR`, `PR` and banked registers;
+  reads `TRA` (`0xFF000020`) and `EXPEVT` (`0xFF000024`); handles exception
+  code `0x160` (`TRAPA`) by using `TRA` as an index, adjusting `SPC`/`SSR`,
+  and returning via `RTE`.
