@@ -94,11 +94,14 @@ occupies slot `0xFD800338`, while slot `0xFD80034C` remains zero. Slot
 `0xFD800338` has no service wrapper callers in the image, and slot
 `0xFD80034C` cannot resolve to a stub.
 
-### RSRAM state slots and shared data `[STATIC]`
+### RSRAM state slots and shared data `[STATIC][HW]`
 
 The blob itself ends at `0xFD803993`; state used by the blob and main image
 continues outside that range. Runtime contents are not present in the
-16 MiB snapshot, so these are address/use facts only.
+16 MiB snapshot, so these are address/use facts plus one measured range:
+a `[HW]` readback of `0xFD803B00..0xFD803D33` (564 bytes) succeeded via
+aligned privileged P4 loads (no MMCIF commands), covering the card flag,
+cached EXT_CSD, CSD/CID, `SEC_COUNT` and geometry/state slots.
 
 | Address / range | Observed role |
 |---|---|
@@ -123,7 +126,7 @@ continues outside that range. Runtime contents are not present in the
 | `0xFD803D14` | 16-byte CID response captured after CMD2 (`FD800F64`) |
 | `0xFD803D04` | 16-byte CSD response captured after CMD9 (`FD800F64`) |
 | `0xFD803D24` | `SEC_COUNT` read from EXT_CSD; used by both main and blob |
-| `0xFD803D28`, `0xFD803D2C` | Geometry fields: blob sets `0x2000` and `ceil(SEC_COUNT / 0x2000)`; main reads them (exact unit not independently documented, `[HYP]`) |
+| `0xFD803D28`, `0xFD803D2C` | Geometry fields: blob sets `0x2000` and `ceil(SEC_COUNT / 0x2000)`; main reads them; measured values `[HW]` are `0x2000` and `0x748` with `SEC_COUNT=0x00E90000` (exact unit not independently documented, `[HYP]`) |
 | `0xFD803D30` | Card-selected/initialized helper state (`FD8012B0`, `FD80143C`) |
 | `0xFD803D36..0xFD803D6C` | Main-image/board/MMC state words from `0x8C04C41A` and other handlers (17 literal sites at `FD803D54` etc.) |
 | `0xFD803D40..0xFD803D50` | Main sleep/wake path stores/checks geometry/state; blob `FD8005AC` retries `FD801A46` when `FD803D40 != 0` |

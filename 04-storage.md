@@ -124,7 +124,7 @@ Command constants in firmware:
   that shares the same cached EXT_CSD/geometry slots. Raw-block access and
   partition selection remain internal, with no public syscall.
 
-### Cached card identity and geometry `[STATIC]`
+### Cached card identity and geometry `[STATIC][HW]`
 
 The RSRAM duplicate driver populates these cached fields during card
 initialization:
@@ -139,6 +139,28 @@ initialization:
 | `0xFD803D28` | 4 | geometry constant `0x2000` |
 | `0xFD803D2C` | 4 | `ceil(SEC_COUNT / 0x2000)` |
 | `0xFD803D30` | 4 | selected/initialized state flag (`FD8012B0`/`FD80143C`) |
+
+Hardware readback `[HW]` of `0xFD803B00..0xFD803D33` (564 bytes,
+aligned 32-bit P4 reads, no MMCIF commands) returned:
+
+- card flag `1`, `FD803D30=1`; cached `SEC_COUNT` and EXT_CSD `SEC_COUNT`
+  both `0x00E90000` (15,269,888 sectors, 7,456 MiB), with
+  `FD803D28=0x2000` and `FD803D2C=0x748`; the `drv0` filesystem ends at LBA
+  `0x00E79FFF`, leaving the final `0x00E7A000..0x00E8FFFF` range (0x16000
+  sectors, 44 MiB) beyond the factory raw read/write ranges.
+- CID: Samsung MID `0x15`, product name `8GME4R`, revision `0x01`;
+  CSD structure `3`, CSD spec `4`; EXT_CSD rev `0x08`, structure `0x02`.
+- `PARTITION_CONFIG=0x00` (current access `USER`, boot-enable `NONE`,
+  boot-ACK `0`); `PARTITIONING_SUPPORT=0x07`,
+  `PARTITION_SETTING_COMPLETED=0`, `PARTITIONS_ATTRIBUTE=0x00`; GP0–GP3
+  multipliers and sizes all zero; `BOOT_SIZE_MULT=0x20` (4096 KiB per boot
+  partition).
+- `USER_WP=0x00`, `BOOT_WP=0x00`, `BOOT_WP_STATUS=0x00`; CSD temporary and
+  permanent write-protect bits `0`, `WP_GRP_ENABLE=1`.
+
+This readback is cached metadata only: no MMCIF commands were issued and no
+raw sectors were read. `PARTITION_CONFIG` records current access/boot-enable
+settings and does not by itself establish which boot source the device used.
 
 The exact units of the `0xFD803D28`/`0xFD803D2C` geometry pair are not
 independently documented (`[HYP]`); the values above are what the driver
@@ -333,7 +355,7 @@ LBA range to `\crd0\DATAOUT.bin` **without a header**:
 
 | Menu choice | LBA range | Size |
 |---:|---|---:|
-| 1 `FILESYSTEM_AREA` | `PVOS+0x10` .. `PVOS+0x10 + PVOS+0x68 - 1` = `0x00DEE000..0x00DF9FFF` | 280 MiB |
+| 1 `FILESYSTEM_AREA` | `PVOS+0x10` .. `PVOS+0x10 + PVOS+0x68 - 1` = `0x00DEE000..0x00E79FFF` | 280 MiB |
 | 2 `DB_AREA` | `0` .. `PVOS+0x10 - 1` = `0x00000000..0x00DEDFFF` | 0x00DEE000 sectors (~7.0 GiB) |
 
 It calls absolute-LBA `0x8C02AAAA(lba, count, buf)` in 1 MiB (`0x800`-sector)
@@ -383,10 +405,11 @@ populates these fields is relocated from `0x8C322AD8`; see
 The factory `BACKUP.bin` format is **not a full eMMC backup**:
 
 - It covers only the internal `drv0` filesystem partition
-  (`0x00DEE000..0x00DF9FFF`, 280 MiB) plus its 512-byte model tag header.
+  (`0x00DEE000..0x00E79FFF`, 280 MiB) plus its 512-byte model tag header.
 - It excludes the low user-area `DB_AREA` (`0..0x00DEDFFF`) including any
-  bootloader/partition metadata, any user-area data beyond LBA `0x00DF9FFF`,
-  eMMC boot partitions, RPMB, GP partitions, and all card configuration.
+  bootloader/partition metadata, the final `0x16000` sectors (44 MiB,
+  `0x00E7A000..0x00E8FFFF`) after LBA `0x00E79FFF`, eMMC boot partitions,
+  RPMB, GP partitions, and all card configuration.
 - `ROM DATA OUT` can separately dump `DB_AREA` and `FILESYSTEM_AREA`, but only
   one selection at a time, overwriting `DATAOUT.bin`; it still excludes
   boot/GP/RPMB/EXT_CSD/identity configuration.
