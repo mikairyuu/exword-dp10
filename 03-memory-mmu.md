@@ -115,20 +115,87 @@ calculation; the actual TLB/PMB state is not independently established by the
 ### PMB loader `[STATIC]`
 
 - `0x8C2ADB10` loops over 10 entries (`i=0..9`, destination stride `0x100`).
-- For each `i` it reads one `(address_value, data_value)` pair from ILRAM:
+  Its literal pool is `0xF7100000` (`0x8C2ADB48`) and `0xE5200840`
+  (`0x8C2ADB4C`); the function ends at `0x8C2ADB46`.
+- The source table is **80 bytes (`0x50`)** at
+  `0xE5200840..0xE520088F` (ten 8-byte pairs):
   - `address_value = *(uint32_t *)(0xE5200840 + i*8)`
-  - `data_value = *(uint32_t *)(0xE5200844 + i*8)`
-- It writes `address_value` to `0xF6100000 + i*0x100` and `data_value` to
-  `0xF7100000 + i*0x100`.
+  - `data_value    = *(uint32_t *)(0xE5200844 + i*8)`
+- It writes `address_value` to `0xF6100000 + i*0x100` (PMB address array)
+  and `data_value` to `0xF7100000 + i*0x100` (PMB data array). The address
+  array keeps VPN at bits 31:24 and V at bit 8; the data array keeps PPN at
+  bits 31:24, UB at bit 9, V at bit 8, SZ at bits 7/4, C at bit 3 and WT at
+  bit 0 (see the PMB entry layout above).
 - Entries 10-15 of the PMB arrays are not written by this routine.
 - No reference to `0xE5200840` other than this loader was found in the 16 MiB
-  image, and no code in the image writes that 0x28-byte table. Other ILRAM
-  references use `0xE5200000` as a zero source buffer for DMAC channel 4 fill
-  helpers (DMAC registers at `0xFE008060 + 0x10..0x1C`), not as the PMB table.
-- The ILRAM source table is not part of the 16 MiB P1 image, so the actual PMB
-  entries and full physical RAM capacity are not established by the image.
-  Whether the table persists after boot or is rewritten from outside-image
-  boot code is likewise not established by the image.
+  image, no code in the image writes the 0x50-byte table, and no direct
+  caller/literal pointer to `0x8C2ADB10` was found in the 16 MiB image.
+  Other ILRAM references use `0xE5200000..0xE520001F` as a 32-byte zero/pattern
+  scratch source or destination for DMAC channel 4 helpers (DMAC channel 4
+  registers at `0xFE008070..0xFE00807C`), not the PMB table.
+- The ILRAM source table is not part of the 16 MiB P1 image. Its initial
+  contents are therefore not established by the image, and the loader would
+  read it only as initialization data; it is not proof of the current PMB array
+  contents. Which outside-image boot code populated it and whether the loader
+  was actually executed are likewise not established by the image.
+
+### ILRAM reuse after boot `[STATIC][DOC]`
+
+- The device reports an SH7734-class PRR (`0x00004E00`). In the SH7734
+  NAND-flash, serial, MMC and eSD boot modes, the chip copies the first
+  16 KiB of the boot device to ILRAM `0xE5200000..0xE5203FFF` after reset and
+  starts execution there; that first-stage boot code occupies the same ILRAM
+  range as the PMB source table. The first-stage boot image is outside the
+  16 MiB P1 RAM snapshot.
+- The running OS also reuses ILRAM. At startup `0x8C01C2E2` (called from
+  `0x8C01C3D8`, itself called from the startup path at `0x8C01CA66`) copies
+  the RSRAM service blob `0x8C322AD8..0x8C32606B` (`0x3594` bytes) to
+  `0xFD800400` using the memcpy wrapper `0x8C0B0E3C`; it also stores
+  `0xFD800400` in the service slot `0xFD803A04`.
+- Inside that blob (and therefore at `0xFD80173A` after relocation), the
+  routine `0x8C323E12` reads 128 longwords (512 bytes) from MMCIF `CE_DATA`
+  (`0xA4CA0034`) into the caller's buffer. Its caller `0x8C323F70` passes
+  `0xE5200804` as that buffer, so the block-read path writes
+  `0xE5200804..0xE5200A03`, which completely overlaps the PMB source table
+  `0xE5200840..0xE520088F`. The same blob also uses ILRAM word `0xE5200800`
+  and switches to a stack top at `0xE52007FC` (`0x8C32452C`).
+- Consequently, add-in runtime ILRAM contents at `0xE5200840` are not a
+  reliable copy of the boot-time PMB source table. Whether the boot stage
+  placed the table there and whether a later MMCIF read overwrote it cannot be
+  distinguished from the 16 MiB RAM image alone.
+
+### ILRAM probe result `[HW]`
+
+- Two post-boot read-only probes (PMB01/PMB02) passed all entry gates
+  (`SR.MD=1`, `PASCR.SE=1`, `MMUCR.AT=1`, `RAMCR.RP=0`) and read
+  `0xE5200840..0xE520088F` (PMB02 read all 20 longwords). The values have high
+  entropy and decode through the PMB layout as invalid entries: most have
+  `V=0` or inconsistent V bits, some have `VPN[31:30] != B'10`, and all have
+  reserved bits set. No entry matches the firmware image, stack anchor or
+  framebuffer addresses.
+- These words are therefore not a valid recovered PMB initialization table;
+  they are consistent with overwritten/scratch content in the ILRAM range.
+  The actual PMB arrays were not accessed, so the live mapping remains
+  unverified by direct register reads; the SH7734 32-bit-boot initial entries
+  (P1/P2 512-MiB mappings to physical `0x00000000..0x1FFFFFFF`) are consistent
+  with the observed physical anchors (`0x8C000000`/`0x8CA00000` P1 and
+  `0xACA00000` P2) if the boot stage left or restored that mapping.
+
+### ILRAM access constraints `[DOC][STATIC]`
+
+- ILRAM is 16 KiB at virtual/physical `0xE5200000..0xE5203FFF` in the SH-4A
+  P4 on-chip-memory area (four 4 KiB pages on SH7724; SH7734 documents the
+  same addresses). It is not translated by the PMB.
+- Privileged mode (`SR.MD=1`, as at add-in entry) can access P4 ILRAM with
+  8/16/32/64-bit operand accesses. `RAMCR.RMD` (bit 9) controls user-mode
+  access; `RAMCR.RP` (bit 8) enables TLB protection checks on virtual-space
+  IL-memory accesses when `MMUCR.AT=1`. The 16 MiB image contains no literal
+  reference to RAMCR (`0xFF000074`/`0x1F000074`), so its runtime value is not
+  established statically; reset value is `0x00000000`.
+- SH-4A data address errors apply to unaligned word/longword/quadword
+  accesses; a 32-bit access must be 4-byte aligned. The loader's table words
+  are all longword-aligned (`0xE5200840 + 4*i`). ILRAM operand accesses use
+  the cache/RAM internal bus; instruction fetch uses the instruction bus.
 
 ### Add-in loader state and on-demand TLB `[STATIC]`
 

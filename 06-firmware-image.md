@@ -94,6 +94,12 @@ size calculation described in `03-memory-mmu.md`.
 - The `0xFD800xxx` service/pointer area, including slots referenced by file
   API wrappers and MMCIF helpers, is outside the image.
 - ILRAM (`0xE5200000`) is outside the image; the PMB source table at
-  `0xE5200840` is not included.
+  `0xE5200840` is not included. In the SH7734 flash/MMC/eSD boot modes the
+  first 16 KiB of the boot device is copied to ILRAM and executed there, so
+  boot-stage code and data also occupy this range. At runtime the OS copies
+  an RSRAM service blob (`0x8C322AD8..0x8C32606B`) to `0xFD800400`; that
+  blob's MMCIF block-read path uses `0xE5200804..0xE5200A03` as a 512-byte
+  buffer, overlapping the documented PMB table address. See
+  `03-memory-mmu.md`.
 - The image contains RAM resident code and data; it does not contain eMMC
   boot partitions, partition tables, CID/EXT_CSD, or eMMC user-area data.
