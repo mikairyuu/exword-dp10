@@ -30,7 +30,7 @@
 | TEA | `0xFF00000C` | TLB exception address |
 | MMUCR | `0xFF000010` | AT bit 0, TI bit 2, SV bit 8, ME bit 7 |
 | CCR | `0xFF00001C` | cache control |
-| PTEA | `0xFF000034` | page table entry assistance register in some SH-4A documentation; use on DY800 is not confirmed |
+| PTEA | `0xFF000034` | page table entry assistance register: EPR bits 13:8, ESZ bits 7:4 (SH7724 §7.2.6); used by DY800 TLB-load helpers |
 | CVR | `0xFF000040` | core version |
 | PRR | `0xFF000044` | product revision |
 | PASCR | `0xFF000070` | SE bit 31: 32-bit extended mode |
@@ -59,10 +59,25 @@ hits are not guaranteed to operate.
   invalidation at `0xA0000000`.
 - `0x8C09E3E4`: writes `MMUCR = 0x181` (SV=1, ME=1, AT=1).
 - `0x8C09E3F6`: sets `MMUCR.TI` to invalidate all ITLB/UTLB entries.
-- `0x8C09E40A` / `0x8C09E440`: write `PTEH`/`PTEL`, write `0xFF000034` with
-  values `0x3620`, `0x2D20`, or `0x2440`, then execute `ldtlb`.
-  `0xFF000034` is identified as PTEA in some SH-4A documentation; its exact
-  role in the DY800 MMU sequence has not been confirmed `[HYP]`.
+- `0x8C09E40A` (code entry inside the TLB area) and `0x8C09E440` are
+  TLB-load helpers that write `PTEH`/`PTEL`/`PTEA` and execute `ldtlb`.
+  - `0x8C09E40A`: `PTEH = r4`, `PTEL = (r5 & 0x1FFFF000) | 0x010C`,
+    `PTEA = (r6 != 0) ? 0x2D20 : 0x3620`.
+  - `0x8C09E440`: `PTEH = r4 & 0xFFFF0000`,
+    `PTEL = (r5 & 0x1FFF0000) | 0x0109`, `PTEA = 0x2440`.
+  - Decoded PTEA fields: `0x2440` = EPR `0x24`, ESZ `4`; `0x2D20` = EPR
+    `0x2D`, ESZ `2`; `0x3620` = EPR `0x36`, ESZ `2`.
+  - The TLB miss dispatcher at `0x8C09E9CA` reads `PTEH` (`0xFF000000`),
+    masks it with `0xFFFFFF00` to obtain the faulting page address, and
+    selects the mapping path:
+    - `0x60000000..0x6FFFFFFF`: `0x8C09E73E` page-fill path, which uses
+      `0x8C09E440` (`PTEA = 0x2440`) and calls `0x8C02B34A` to fill pages.
+    - `0x70000000..0x73FFFFFF`: add-in TEXT paging from the loader state
+      described below; maps through `0x8C09E40A` with `r6 = 1`
+      (`PTEA = 0x2D20`).
+    - `0x74000000..0x77FFFFFF`: add-in DATA paging from the loader state;
+      maps through `0x8C09E40A` with `r6 = 0` (`PTEA = 0x3620`).
+    - `0xD0000000..0xD0FFFFFF`: dispatches to `0x8C09E46E`.
 - `0x8C09E596`: range TLB invalidator using SH-4A array addresses:
   - ITLB arrays: `0xF2000000`, `0xF3000000`
   - UTLB arrays: `0xF6000000`, `0xF7000000`
@@ -99,13 +114,57 @@ calculation; the actual TLB/PMB state is not independently established by the
 
 ### PMB loader `[STATIC]`
 
-- `0x8C2ADB10` loops over 10 entries (`i=0..9`, stride `0x100`).
-- It reads 10 `(address_value, data_value)` dword pairs from ILRAM
-  `0xE5200840` (`i*8` and `i*8+4`).
-- It writes the first dword to `0xF6100000 + i*0x100` and the second to
+- `0x8C2ADB10` loops over 10 entries (`i=0..9`, destination stride `0x100`).
+- For each `i` it reads one `(address_value, data_value)` pair from ILRAM:
+  - `address_value = *(uint32_t *)(0xE5200840 + i*8)`
+  - `data_value = *(uint32_t *)(0xE5200844 + i*8)`
+- It writes `address_value` to `0xF6100000 + i*0x100` and `data_value` to
   `0xF7100000 + i*0x100`.
+- Entries 10-15 of the PMB arrays are not written by this routine.
+- No reference to `0xE5200840` other than this loader was found in the 16 MiB
+  image, and no code in the image writes that 0x28-byte table. Other ILRAM
+  references use `0xE5200000` as a zero source buffer for DMAC channel 4 fill
+  helpers (DMAC registers at `0xFE008060 + 0x10..0x1C`), not as the PMB table.
 - The ILRAM source table is not part of the 16 MiB P1 image, so the actual PMB
   entries and full physical RAM capacity are not established by the image.
+  Whether the table persists after boot or is rewritten from outside-image
+  boot code is likewise not established by the image.
+
+### Add-in loader state and on-demand TLB `[STATIC]`
+
+The D01 loader (`0x8C03BD0E`, reached through the `0x8C0040A0` gateway)
+maintains these globals:
+
+| Global | Meaning |
+|---|---|
+| `0x8C61F6F8` | TEXT base (header `+0x2C` if nonzero, else `0x70000000`) |
+| `0x8C61F6FC` | TEXT end (`base + text_size`) |
+| `0x8C61F700` | TEXT backing pointer |
+| `0x8C61F704` | DATA base (header `+0x30` if nonzero, else `0x74000000`) |
+| `0x8C61F708` | DATA end (`base + data_size`) |
+| `0x8C61F70C` | DATA backing pointer |
+| `0x8C61F710` | invocation/loader state word (set to 0 by `0x8C03C362`) |
+| `0x8C61F714` | invocation/loader state word (`0x0C010000` by `0x8C03C362`) |
+| `0x8C61F718` | invocation/loader state word (`0x0C000000` by `0x8C03C362`) |
+
+- `0x8C03BCF4(base, size, lo, hi)` is a range validator: it requires
+  `lo <= base`, `base < hi`, `lo <= base + size` and `base + size < hi`.
+  The loader applies it to the TEXT range with limits `0x70000000`..`0x74000000`
+  and to the DATA range against a literal limit `0x77FFFFFF` (upper range
+  literal at `0x8C03BEA4`).
+- `0x8C03C110` clears the loader state pointers and invalidates TLB entries
+  for `0x70000000..0x80000000`.
+- The TLB-miss dispatcher at `0x8C09E9CA` translates add-in pages on demand
+  from the backing pointers:
+  - TEXT address inside `[0x8C61F6F8, 0x8C61F6FC)`: takes page offset
+    `(va - text_base) & 0x01FFE000` from the text backing pointer and maps
+    through `0x8C09E40A` with `r6=1` (PTEA `0x2D20`).
+  - DATA address inside `[0x8C61F704, 0x8C61F708)`: takes page offset
+    `(va - data_base) & 0x001FE000` from the data backing pointer and maps
+    through `0x8C09E40A` with `r6=0` (PTEA `0x3620`).
+- These are firmware-internal loaders; the actual `0x70000000`/`0x74000000`
+  mappings are created lazily by TLB faults, not by static page tables in the
+  image.
 
 ## RAM and runtime regions `[STATIC][HW]`
 

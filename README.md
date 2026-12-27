@@ -54,6 +54,9 @@ XD-G4800.
    points, image scope limits.
 7. [`07-references.md`](07-references.md) — direct links to Dataplux,
    libdataplus, DOOM-DP9, Renesas manuals and other comparison sources.
+8. [`08-syscall-table.md`](08-syscall-table.md) — resolved 586-entry syscall
+   address index, verified named syscalls, thunk resolution, subsystem and
+   reachability notes.
 
 ## License
 

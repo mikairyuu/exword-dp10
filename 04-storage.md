@@ -124,6 +124,48 @@ Command constants in firmware:
   the partition table, CID/EXT_CSD, or user-area data, and no full-flash
   restore implementation is present in the analysed code.
 
+### Factory test-menu eMMC and backup paths `[STATIC]`
+
+The firmware test-menu code contains eMMC card and backup/restore screens:
+
+- eMMC screens and operations (strings at `0x8C1C89D0..0x8C1C91xx`):
+  - `eMMC CHECK`, `eMMC WRITE`, `eMMC Reliable WRITE`, `eMMC READ`,
+    write/read loop tests;
+  - `eMMC Information`, `eMMC Dump CID`;
+  - `eMMC Create Partition` with partition size/attribute output;
+  - implementation entry points include `0x8C08EB5C` (eMMC check menu) and
+    `0x8C08F82C` (partition creation helper).
+- Backup/restore screens (strings at `0x8C1C36C4..0x8C1C39xx`):
+  - `BACKUP` routine `0x8C07F812` writes `\crd0\BACKUP.bin` through the
+    internal file layer;
+  - `RESTORE` routine `0x8C07FCB8` reads `\crd0\BACKUP.bin`, offers to format
+    the user area and writes the backup image back;
+  - related screens include `USERAREA COPY`, `ROM DATA IN/OUT`, `TJFS PHYSICAL
+    FORMAT` and `DELETE PASSWORD`.
+- OS update screens exist (`OS UPDATE`, `SDCARD DATA UPDATE`,
+  `USB OS UPDATE` at `0x8C1C402C..0x8C1C4160`), consistent with the OS
+  recognizing `.bin` files in `drv0` as update packages.
+
+These are factory/service test-menu handlers, not the public add-in syscall
+interface. They call internal file, MMCIF and block helpers and may require
+test-menu keys/state.
+
+### Backup/restore feasibility and limits `[STATIC][HYP]`
+
+- The identified backup/restore path is file based (`\crd0\BACKUP.bin`,
+  user-area copy/format). The 16 MiB image does not establish that it saves or
+  restores eMMC boot partitions, partition table, CID, or EXT_CSD.
+- No raw-block write/read service was identified among the 586 syscall-table
+  targets. The low-level block helpers (`0x8C028DB8..0x8C02AC60`) exist in the
+  image, and factory test code calls block/MMCIF helpers, but exposing them
+  through an add-in would require calling internal firmware paths or outside
+  image services not documented here.
+- A full-flash backup/restore using only the public add-in API is not
+  supported by identified syscalls.
+- Any attempt to run the factory format/partition/restore routines is
+  destructive and is not recommended without a verified external recovery
+  path.
+
 ## microSD / SDHI `[STATIC][DOC]`
 
 - SDHI host base: `0xA4D00000`, 16-bit register spacing.

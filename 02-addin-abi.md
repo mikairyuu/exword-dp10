@@ -21,11 +21,11 @@ Header fields:
 |---:|---:|---|
 | `+0x00` | 16 | magic `CASIODICPLUGIN10` |
 | `+0x10` | — | module name (up to 6 characters from build `-m`) |
-| `+0x20` | 4 | u32 `1` |
+| `+0x20` | 4 | observed bytes `01 00 00 00`; loader requires the 16-bit word at `+0x22` to be zero |
 | `+0x28` | 4 | ASCII `L000` |
-| `+0x2C` | 4 | u32 TEXT base `0x70000000` |
-| `+0x30` | 4 | u32 DATA base `0x74000000` |
-| `+0x34` | 4 | u32 DATA length `0x00008000` |
+| `+0x2C` | 4 | u32 TEXT base `0x70000000` (big-endian in built images) |
+| `+0x30` | 4 | u32 DATA base `0x74000000` (big-endian in built images) |
+| `+0x34` | 4 | u32 DATA length `0x00008000` (big-endian in built images) |
 
 - The default linker layout places `.text` at `0x70000080`, `.data` at
   `0x7400004C`, and `.bss` after `.data`.
@@ -53,6 +53,41 @@ Header fields:
 - Files in the `drv0` root with the `.bin` extension are interpreted by the
   OS as update packages.
 
+## D01 loader entry points `[STATIC]`
+
+The internal P1 gateway stub `0x8C0040A0` uses table `0x8C17EB8C` with six
+entries:
+
+| Entry | Address | Observed role |
+|---:|---|---|
+| 0 | `0x8C03BE16` | load/validate D01 file (header checks, section probes, loader-state setup) |
+| 1 | `0x8C03BE12` | returns 0 |
+| 2 | `0x8C03C110` | clear loader state and invalidate `0x70000000..0x80000000` TLB range |
+| 3 | `0x8C03C160` | file/header load path |
+| 4 | `0x8C03C362` | invocation-state setup and launch path |
+| 5 | `0x8C06D0B8` | helper entry |
+
+Header validation performed by `0x8C03BDE4` (called from the load path):
+
+- first 16 bytes must equal `CASIODICPLUGIN10`;
+- a 16-bit check at header `+0x22` must be zero.
+
+Other observed loader facts:
+
+- Text/data base fields at header `+0x2C` / `+0x30` are replaced by
+  `0x70000000` / `0x74000000` when zero; `0x8C03BD0E` writes the resulting
+  window bounds and backing pointers into the loader-state globals listed in
+  `03-memory-mmu.md`.
+- The loader probes the strings `sys0` and `data` with helper `0x8C032F40`
+  during the load path.
+- `0x8C03C160` calls `0x8C0B027C` (a small-size `memcpy` dispatch helper) with
+  length `0x80`, transferring the 128-byte header.
+- Add-in pages are mapped lazily by the TLB-miss dispatcher at `0x8C09E9CA`
+  rather than by static page tables in the image (see `03-memory-mmu.md`).
+
+These entries are internal P1 gateways; the public add-in interface remains
+the dispatcher in `0x74000000`.
+
 ## Syscall dispatcher `[STATIC][HW]`
 
 `0x8C5381C4` implements the public syscall entry:
@@ -74,6 +109,8 @@ nop
   `0x8C40717E..0x8C55BFFE`.
 - Add-in code obtains the dispatcher through `*(0x74000000)`, not a hardcoded
   address.
+- The full resolved syscall address index and verified named entries are in
+  `08-syscall-table.md`.
 
 ### Verified syscalls `[HW][STATIC]`
 

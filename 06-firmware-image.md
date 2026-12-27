@@ -64,8 +64,11 @@ memory.
 | Audio init / playback | `0x8C0690D8`, `0x8C0170C2`, `0x8C01719E` |
 | SPU2 microcode loader | `0x8C069580`, `0x8C069630`, `0x8C0696EC` |
 | MMCIF init / helpers | `0x8C02AD2A`, `0x8C028DB8..0x8C02AC60` |
-| MMU/TLB/`0x60000000`-window helpers | `0x8C09E3D0..0x8C09E730` |
+| MMU/TLB/`0x60000000`-window helpers | `0x8C09E3D0..0x8C09E730`; TLB miss dispatcher `0x8C09E9CA`; TLB-load helpers `0x8C09E40A`/`0x8C09E440` |
 | PMB loader | `0x8C2ADB10` (reads pairs from ILRAM `0xE5200840`) |
+| D01 loader gateway | stub `0x8C0040A0`, table `0x8C17EB8C`, load path `0x8C03BE16`, reset `0x8C03C110` |
+| Factory PCM test menu | `0x8C087338` and related routines (not a public ABI) |
+| Factory eMMC/backup test code | e.g. `0x8C08EB5C`, `0x8C07F812`, `0x8C08F82C` (not a public ABI) |
 
 ## Runtime module headers `[STATIC]`
 
