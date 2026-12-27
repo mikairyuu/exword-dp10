@@ -20,6 +20,24 @@
 - A P2 address is not inherently an uncached direct physical alias in this
   mode; cacheability of P1/P2 is controlled by PMB attributes.
 
+### Physical layout and observed aliases `[STATIC][HYP]`
+
+- The 16 MiB dump covers P1 `0x8C000000..0x8CFFFFFF`. Under the boot PMB
+  assumption this is physical `0x0C000000..0x0CFFFFFF` within 64 MiB Area-3
+  SDRAM `0x0C000000..0x0FFFFFFF`; the P0 `0x60000000` window calculation
+  maps onto the top of that area (`0x0E070000..0x0FFFFFFF`, see below).
+- P2 `0xACA00000` aliases P1/physical `0x8CA00000`. The dump therefore
+  contains the `0x52800`-byte framebuffer at `0x8CA00000..0x8CA527FF`; the
+  framebuffer is not a separate RAM block. Firmware constructs such P2
+  aliases as `0xA0000000 | (addr & 0x1FFFFFFF)` (for example `0x8C068572`;
+  MMCIF DMA uses the same conversion in `0x8C028F24`).
+- Under the same alias model the factory SDRAM test window at P2
+  `0xAD400000..0xADE00000` corresponds to P1 `0x8D400000..0x8DE00000` /
+  physical `0x0D400000..0x0DE00000`.
+- Live PMB array contents were not read, so the exact P1/P2-to-physical
+  correspondence and physical extent remain conditional on boot/reset PMB
+  state (`[HYP]`).
+
 ### SH-4A MMU/PMB registers `[DOC]`
 
 | Register | Address | Notes |
@@ -132,9 +150,9 @@ calculation; the actual TLB/PMB state is not independently established by the
   `0xF6100000` literal.
 - No reference to `0xE5200840` other than this loader was found in the 16 MiB
   image, no code in the image writes the 0x50-byte table, and no direct
-  caller/literal pointer to `0x8C2ADB10` was found in the 16 MiB image. A
-  full-image review found no other instruction or routine that accesses
-  PMB address/data arrays through another path. Other ILRAM references use
+  caller/literal pointer to `0x8C2ADB10` was found in the 16 MiB image. No
+  other instruction or routine accesses PMB address/data arrays through
+  another path. Other ILRAM references use
   `0xE5200000..0xE520001F` as a 32-byte zero/pattern scratch source or
   destination for DMAC helpers (DMAC channel 4 registers at
   `0xFE008070..0xFE00807C`), not the PMB table.
@@ -144,27 +162,20 @@ calculation; the actual TLB/PMB state is not independently established by the
   contents. Which outside-image boot code populated it and whether the loader
   was actually executed are likewise not established by the image.
 
-### PMB research update `[STATIC][DOC]`
+### PMB initialization and access notes `[STATIC][DOC]`
 
-- A full-image search found no alternative PMB initialization routine:
-  `0x8C2ADB10` is the only PMB-array writer in the image, and no caller is
-  known for it.
+- No alternative PMB initialization routine is present in the image:
+  `0x8C2ADB10` is the only PMB-array writer, and no caller is known for it.
 - The public SH7734 manual (`[DOC]`, section 2.7.9) documents the 32-bit
   boot reset state as two valid 512-MiB entries: P1 VPN `0x80` → PPN `0x00`
   with C=1/WT=1, and P2 VPN `0xA0` → PPN `0x00` with C=0; entries 2..15
   have V=0. This is a reset-default description, not a measurement of the
   live DY800 PMB.
-- A read-only live PMB probe must execute from privileged P1/P2 code on a
-  page whose PMB `C` bit is 0. No current page is independently established
-  to satisfy that in the available static/hardware evidence; the P2 alias
-  (`0xACxxxxxx` for image addresses `0x8Cxxxxxx`) is only a candidate if the
-  reset P2 C=0 entry is still in effect (`[HYP]`). Reading the PMB arrays
-  cannot bootstrap that proof without risking a PMB-access exception.
-- Therefore no live PMB-array read (which would be read-only, with no PMB
-  writes) is claimed here. If hardware work resumes, first establish an
-  uncached `C=0` P1/P2 execution page without changing mappings, then read
-  `0xF6100000 + i*0x100` and `0xF7100000 + i*0x100` for `i=0..15` and issue
-  no PMB writes.
+- SH-4A PMB memory-mapped access requires privileged P1/P2 execution on a
+  page whose PMB `C` bit is 0. The image does not establish any page with
+  `PMB.C=0`; the P2 alias (`0xACxxxxxx` for image addresses `0x8Cxxxxxx`)
+  is only a candidate if the reset P2 C=0 entry remains in effect (`[HYP]`).
+  The live PMB address/data-array contents are therefore not recorded here.
 
 ### ILRAM reuse after boot `[STATIC][DOC]`
 
@@ -191,22 +202,19 @@ calculation; the actual TLB/PMB state is not independently established by the
   placed the table there and whether a later MMCIF read overwrote it cannot be
   distinguished from the 16 MiB RAM image alone.
 
-### ILRAM probe result `[HW]`
+### Observed ILRAM contents `[HW]`
 
-- Two post-boot read-only probes (PMB01/PMB02) passed all entry gates
-  (`SR.MD=1`, `PASCR.SE=1`, `MMUCR.AT=1`, `RAMCR.RP=0`) and read
-  `0xE5200840..0xE520088F` (PMB02 read all 20 longwords). The values have high
-  entropy and decode through the PMB layout as invalid entries: most have
+- Observed post-boot values at `0xE5200840..0xE520088F` (20 longwords) have
+  high entropy and decode through the PMB layout as invalid entries: most have
   `V=0` or inconsistent V bits, some have `VPN[31:30] != B'10`, and all have
   reserved bits set. No entry matches the firmware image, stack anchor or
   framebuffer addresses.
-- These words are therefore not a valid recovered PMB initialization table;
-  they are consistent with overwritten/scratch content in the ILRAM range.
-  The actual PMB arrays were not accessed, so the live mapping remains
-  unverified by direct register reads; the SH7734 32-bit-boot initial entries
-  (P1/P2 512-MiB mappings to physical `0x00000000..0x1FFFFFFF`) are consistent
-  with the observed physical anchors (`0x8C000000`/`0x8CA00000` P1 and
-  `0xACA00000` P2) if the boot stage left or restored that mapping.
+- These words are not a valid PMB initialization table; they are consistent
+  with overwritten/scratch content in the ILRAM range. The live PMB
+  address/data arrays remain unmeasured; the SH7734 32-bit-boot initial
+  entries (P1/P2 512-MiB mappings to physical `0x00000000..0x1FFFFFFF`) are
+  consistent with the observed physical anchors (`0x8C000000`/`0x8CA00000`
+  P1 and `0xACA00000` P2) if the boot stage left or restored that mapping.
 
 ### ILRAM access constraints `[DOC][STATIC]`
 
@@ -241,11 +249,20 @@ maintains these globals:
 | `0x8C61F714` | invocation/loader state word (`0x0C010000` by `0x8C03C362`) |
 | `0x8C61F718` | invocation/loader state word (`0x0C000000` by `0x8C03C362`) |
 
+- `0x8C03BD0E` takes TEXT/DATA bases from header `+0x2C`/`+0x30` (defaulting
+  to `0x70000000`/`0x74000000` when zero) and sizes from loader arguments;
+  header `+0x34` is not read.
 - `0x8C03BCF4(base, size, lo, hi)` is a range validator: it requires
   `lo <= base`, `base < hi`, `lo <= base + size` and `base + size < hi`.
-  The loader applies it to the TEXT range with limits `0x70000000`..`0x74000000`
-  and to the DATA range against a literal limit `0x77FFFFFF` (upper range
-  literal at `0x8C03BEA4`).
+  The loader applies it to the TEXT range with limits
+  `0x70000000..0x74000000` and to the DATA range against literal limit
+  `0x77FFFFFF` (upper range literal at `0x8C03BEA4`).
+- The add-in CRT0 (`__copy_data`) copies `.data` from `_etext` to the DATA
+  window and zeroes `.bss`; the loader itself does not initialize either.
+- The image snapshot's loader backing pointers `0x8C61F700`/`0x8C61F70C`
+  hold `0x8C9D8000`/`0x8C9D0000` (launcher file buffer and DATA backing).
+  The nominal `0x20000`-byte file buffer starts at `0x8C9D8000` and overlaps
+  OS scratch from `0x8C9E0000`; see `02-addin-abi.md` for the overlap caveat.
 - `0x8C03C110` clears the loader state pointers and invalidates TLB entries
   for `0x70000000..0x80000000`.
 - The TLB-miss dispatcher at `0x8C09E9CA` translates add-in pages on demand
@@ -263,13 +280,60 @@ maintains these globals:
 ## RAM and runtime regions `[STATIC][HW]`
 
 - Image window: P1 `0x8C000000..0x8CFFFFFF` (16 MiB).
-- Add-in stack: P1 region around `0x8D1FFF78` (outside the 16 MiB image).
+- Add-in stack: observed SP `0x8D1FFF78`. The range
+  `0x8D000000..0x8D1FFFFF` appears to be a 2 MiB stack gap below a top at
+  `0x8D200000`; the top boundary is `[HYP]`.
 - Add-in invocation block: `0x8C7C61B4`.
 - Dynamic/global data in the 16 MiB image occupies
   `0x8C5BE000..0x8CDAEFFF`; `0x8CDAF000..0x8CFFFFFF` is zero-filled in the
-  image.
+  image (the framebuffer pixels at `0x8CA00000` are the exception inside the
+  preceding range).
 - The firmware `0x60000000` window calculation reaches physical `0x10000000`;
   actual PMB mapping beyond the calculated window is not verified.
+
+### Large out-of-image buffers and clear routines `[STATIC]`
+
+The 16 MiB snapshot ends at `0x8CFFFFFF`; the following regions are
+referenced by firmware but are outside the dump. Boundaries marked approximate
+are inferred from literal references and are `[HYP]` where no explicit end
+constant was established.
+
+| Region | Observed role |
+|---|---|
+| `0x8D200000..0x8D29xxxx` | TTS/forms data referenced by TTS and menu paths (approximate end) |
+| `0x8D2A0000..0x8D2A94E3` | UI/work buffer |
+| `0x8D300000`, `0x8D31C800` | page/data caches and boot/update scratch |
+| `0x8D324C00..0x8D326E80` | serial/USB transfer rings |
+| `0x8D360000..0x8D75FFFF` | shared 4 MiB work buffer |
+| `0x8DA00000..0x8DB9A720` | TTS workspace |
+| `0xD1000000` | boot0/MERAM/update scratch (`0x80000` bytes used by MERAM test) |
+| `0x8DE20000` | boot/update scratch |
+
+- `0x8C005D72` zeroes `0x8D360000..0x8D760000` (`0x400000` bytes) via DMAC
+  using an ILRAM descriptor at `0xE5200000`.
+- `0x8C006A0C` zeroes `0x8DA00000..0x8DB9A720` the same way.
+- `0x8C01802A` zeroes the PCM capture buffer starting at `0x8D360000`; the
+  length is read from work state at `0x8C603454` (observed `0x1FF400` bytes).
+- `0x8C090550` snapshots and restores `0x4000` bytes of RSRAM
+  (`0xFD800000..0xFD803FFF`) through `0x8C9E0000` and saves/restores
+  `*0xFD803A04`; this is the INRAM/SHRAM check guard, and `0x8C9E0000`
+  overlaps the nominal D01 file-buffer range.
+
+### Factory memory-test routines `[STATIC]`
+
+These are test-menu routines, not public add-in APIs; all are destructive to
+the tested region unless noted.
+
+| Routine | Region / behavior |
+|---|---|
+| `0x8C090550` | INRAM/SHRAM check: tests `0x4000` bytes at `0xFD800000` (byte/word/loop patterns) and restores the RSRAM snapshot from `0x8C9E0000`. |
+| `0x8C090828`, `0x8C0924D2` | SDRAM write/read and loop checks over 10 MiB at P2 `0xAD400000..0xADE00000` (`0x8C092392` returns base `0xAD400000`, `0x8C092398` returns size `0xA00000`). |
+| `0x8C092842` | SDRAM self-refresh check 2: saves VBR to `0xFD80399C`, sets temporary VBR `0xAC002F00` (`0xAC003000 - 0x100`), manipulates RTC/KEYSC/timer/INTC state, writes `0xA4150020`, waits/sleeps and verifies memory before restoring VBR. |
+| `0x8C090D3C` | MERAM check: write/read/loop patterns over `0x80000` bytes at `0xD1000000`. |
+
+The SDRAM test range aliases P1 `0x8D400000..0x8DE00000`, overlapping the
+shared work-buffer region and other runtime areas; these routines are
+factory-test-only and destructive.
 
 ## Allocators and static tables `[STATIC]`
 

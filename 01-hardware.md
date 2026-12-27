@@ -47,6 +47,12 @@ Verified CPG (`0xA4150000`) register values:
 | LSTATUS | `+0x60` | `0x00000000` |
 
 - Measured core clock: **49.152 MHz**.
+- Decoding FRQCR `0x0F202203` with the public SH7724 field layout (`[DOC]`)
+  gives PLL multiplier x32, F/S/B dividers `/4` and P1 divider `/6`:
+  PLL 196.608 MHz, Iphi/Sphi/Bphi 49.152 MHz, Pphi 32.768 MHz. This matches
+  the measured core clock and the 32768 Hz-class timer input. The FLL
+  fields (`SELXM=01`, `FLF=0x2EE` in FLLFRQ `0x42EE`) are not decoded by
+  the public SH7724 tables and remain `[HYP]`.
 - Timer channel 5 uses a nominal **32768 Hz** input (32.768 MHz peripheral
   clock divided by 1000); measured 32762 ticks per RTC second.
 - Measured instruction throughput at 49.152 MHz:
@@ -57,6 +63,10 @@ Verified CPG (`0xA4150000`) register values:
 ## Display `[HW][STATIC]`
 
 - Framebuffer window: P2 `0xACA00000`.
+- The P2 window aliases P1/physical `0x8CA00000`. The 16 MiB
+  `0x8C000000..0x8CFFFFFF` image therefore contains the `0x52800`-byte
+  framebuffer region at `0x8CA00000..0x8CA527FF`; it is not a separate
+  RAM block (`03-memory-mmu.md`).
 - Format: 528 × 320, RGB565, big-endian, stride 528 pixels, frame size
   `0x52800` bytes.
 - Full-screen refresh service: syscall `N=0x01` with arguments
@@ -94,7 +104,14 @@ Verified CPG (`0xA4150000`) register values:
   - `+0x08` TCNT
   - `+0x0C` INT
 - Channel 5 is a free-running time base (`CTRL=3`, `TCOR=0xFFFFFFFF`);
-  channels 0–4 are stopped at add-in entry.
+  channels 0–4 are stopped at add-in entry. Its registers at
+  `0xA44D00D0` and counter `0xA44D00D8` are used by firmware timeout code.
+- Timer helper family: `0x8C01D370` returns channel register pointers;
+  `0x8C01D3EA` programs related INTC priority/mask state; `0x8C01D4F4`,
+  `0x8C01D618` and `0x8C01D6B0` arm/stop channels. `0x8C02845C` reads
+  `0xA44D00D8`; `0x8C02846A`/`0x8C02848C` perform masked rollover-safe
+  timeout arithmetic. `0x8C01BE0E`/`0x8C01BE38` initialize/clear channel 5
+  and `0x8C01BFDC` synchronizes the channel-5 read.
 - RTC at `0xA413FEC0`, 2-byte register spacing:
   - `R64CNT` `+0x00`
   - `RSECCNT` `+0x02`
@@ -105,6 +122,19 @@ Verified CPG (`0xA4150000`) register values:
 - `R64CNT` exposes divider outputs: bit 0 = 64 Hz square wave (128 edges/s),
   bit 6 = 1 Hz.
 
+## Power management `[STATIC]`
+
+- CPG standby control uses `STBCR = 0xA4150020`; firmware bit positions are
+  `STBY` bit 7, `RSTBY` bit 5 and `USTBY` bit 4. Blob paths around sleep/wake
+  write `0xA4150020` and `0xA4150040` and save/restore VBR, SR, cache, INTC
+  and CPU/FPU context.
+- Sleep, wake and self-refresh handlers live in the relocated RSRAM blob
+  (`0xFD8036F4`, `0xFD80384C`, `0xFD801EDC`, `0xFD801F30`) and are entered
+  from the main power/board path `0x8C04C1D4` and factory self-refresh tests.
+  No documented safe add-in sleep/wake API was identified; direct STBCR
+  writes or sleep entry would race OS interrupt, cache, clock and RTC state
+  (`[STATIC]`; hardware behavior unverified `[HYP]`).
+
 ## Peripheral address map `[STATIC][DOC]`
 
 | Base / block | Function | Notes |
@@ -112,7 +142,8 @@ Verified CPG (`0xA4150000`) register values:
 | `0xA4050000` | PFC pin function controller | SH7724 layout |
 | `0xA4080000` | INTC IPR/IMR/IMCR | SH7724 layout |
 | `0xA413FEC0` | RTC | 2-byte register spacing |
-| `0xA4150000` | CPG | clocks and module stop control |
+| `0xA4150000` | CPG | clocks, module stop and `STBCR` at `+0x20` |
+| `0xA4410000` | serial/SCIF-style transport window | offsets `+0x00..+0x1C` used by the `FD800338` service functions; exact external block identity unresolved `[HYP]` |
 | `0xA4470000` | I2C0 | `+00` ICDR0, `+04` ICCR0, `+08` ICSR0, `+0C` ICIC0 |
 | `0xA44A0000` | CMT compare-match timer | SH7724 layout |
 | `0xA44B0000` | KEYSC | key matrix |

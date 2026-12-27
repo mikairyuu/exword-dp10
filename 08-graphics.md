@@ -47,8 +47,8 @@
 - The public SH7734 2DG address `0xFFE80000` is not referenced anywhere in
   the snapshot (`0` occurrences), nor is a 2DG display-list builder
   present. The only observed 2D hardware command stream is the GPVG
-  command stream. SH7734 2DG display-list format is documented here only
-  as public comparison material `[DOC]`.
+  command stream. SH7734 2DG display-list format is public comparison
+  material only `[DOC]`.
 - The in-image OpenVG/EGL/RGL libraries expose OpenVG `VG_*` and internal
   `VG_GPU_*` API names (`0x8C299BCC`, table `0x8C29A56C` and mirror
   `0x8C6B42E8`), but no syscall or `0xFD800xxx` gateway to that API was
@@ -646,8 +646,8 @@ SH7724 manual gives their register maps (`VEU0`/`VEU1` at
     the firmware's GPVG interrupt registrations, but the firmware's
     interrupt handler and register accesses (`0xFE600000`) match GPVG,
     not the public SH7734 2DG register map (`0xFFE80000`). This
-    discrepancy is unresolved beyond the labeling; do not assume the
-    DY800 GPVG is a standard SH7724 2DG without verification.
+    discrepancy is unresolved beyond the labeling; the DY800 GPVG is not
+    established as a standard SH7724 2DG by the firmware image.
   - The public DP10 Linux work (Linux port, `docs/linux/linux-hw-notes.md`
     of `exword-dataplux`) similarly identifies LCDC at `0xFE940000`,
     GPVG at `0xFE600000`, LCDC event `0x480`, and GPVG events
@@ -741,38 +741,24 @@ wrappers to in-image implementations. Selected resolved targets:
   graphics path is the framebuffer + syscall `0x01` plus the OS UI
   syscalls above.
 - **Direct LCDC register access**: the LCDC controller is at
-  `0xFE940000`; direct register programming by an add-in would duplicate
-  the driver state machine (sides, interrupts, partial windows) and
-  conflict with the running OS. It is documented here for research, not
-  as an add-in API.
+  `0xFE940000`; direct register programming would duplicate the driver
+  state machine (sides, interrupts, partial windows) and conflict with the
+  running OS. It is not a public add-in API.
 
-### Practical minimum for an add-in `[HW][STATIC]`
-
-1. Draw RGB565 big-endian pixels into the framebuffer window at
-   `P2 0xACA00000` (528×320, stride 528 pixels, `0x52800` bytes), or use
-   the OS UI syscalls `0x02..0x0C` for rectangles/lines/color fills.
-2. Refresh the full panel with syscall `0x01` and arguments
-   `r4=-48, r5=0, r6=528, r7=320`; pass a sub-rectangle
-   `(x-48,y,w,h)` to refresh only part of the screen (coordinates are in
-   the OS UI frame where physical x=0 corresponds to `x=-48`).
-3. Do not assume `0xFD800328` service pointers, R-GPVG/OpenVG internal
-   addresses, or LCDC state are stable across firmware versions; they are
-   specific to DY800 BIOS 01.00 / OS 01.00.
-
-## Unresolved limits and cautions
+## Unresolved details and limits `[STATIC][HYP]`
 
 - The `0xFD800xxx` slots themselves are outside the 16 MiB snapshot, but
   their startup contents (17 gateway stubs in `0xFD800320..0xFD800364`)
   and the in-image dispatch tables are recoverable statically. Syscall
   `0x01` resolves to `0x8C01F3BC`; its exact LCDC timing/flip-wait and error
-  behavior still require hardware verification.
+  behavior are not established from the image.
 - The exact DY800 silicon identity for the `0xFE600000` block is not
   confirmed by a public datasheet. The firmware calls it GPVG/OpenVG
   (`Cepheus5 R-GPVG`), but its interrupt codes `0x780/7A0/7C0` are those
   of SH7724 2DG in the public manual, while its registers are not the
-  public SH7734 2DG map. Treat the “GPVG/R-GPVG” name as firmware
-  evidence + public DP10 Linux cross-reference `[HYP]` where a specific
-  chip block name is required.
+  public SH7734 2DG map. The “GPVG/R-GPVG” name is firmware evidence plus
+  public DP10 Linux cross-reference `[HYP]` where a specific chip block
+  name is required.
 - Public SH7734 R-GPVG documentation is NDA (only feature list and
   interrupt module-standby/reset notes are public). Exact GPVG opcode
   names, alpha-blend equations, ROP modes, display-list memory layout
@@ -783,20 +769,17 @@ wrappers to in-image implementations. Selected resolved targets:
   although the public SH7724 manual marks LDSR bits 15:9 reserved.
   Bit8 (`MRS`) matches the public side-select bit; bit10 may be a
   device-specific status bit or a firmware/register quirk. Its effect
-  (layer index 0/1) is verified `[STATIC]`; the bit's public meaning is
-  unresolved.
+  (layer index 0/1) is `[STATIC]`; the bit's public meaning is unresolved.
 - The `0x480` LCDC event code and `0x780/7A0/7C0` GPVG event codes differ
   from public SH7724/SH7734 interrupt tables; the DP10 Linux port matches
   the firmware for LCDC, but a public DY800 register manual is not
   available.
 - The exact semantics of OS UI syscalls `0x00`, `0x02`, `0x07`, `0x0D`,
   `0x0E`, `0x0F`, `0x10`, `0x11`, `0x12` are inferred from call sites
-  and callee behavior; the names/operations marked `[HYP]` above should
-  be validated by hardware experiments before being exposed as a stable
-  add-in API.
-- The snapshot contains no 2DG references (`0xFFE80000` absent); any
-  claim that 2DG BitBLT is usable on DY800 requires hardware
-  verification that is outside this static-analysis stage.
+  and callee behavior; the names/operations marked `[HYP]` above remain
+  unresolved.
+- The snapshot contains no 2DG references (`0xFFE80000` absent); 2DG
+  BitBLT is not established for DY800.
 - The 528×320 framebuffer, RGB565, `+0x30` x-offset and `N=0x01`
   full-refresh behavior are hardware-verified `[HW]`; all other
-  syscall/register paths are static-only `[STATIC]` in this stage.
+  syscall/register paths are `[STATIC]`.

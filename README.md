@@ -36,19 +36,23 @@ XD-G4800.
 
 ## Contents
 
-1. [`01-hardware.md`](01-hardware.md) — device identity, CPU/core, clocks,
-   display, keyboard, timers/RTC, peripheral map, interrupt sources.
+1. [`01-hardware.md`](01-hardware.md) — device identity, CPU/core, clocks
+   and CPG decode, display/framebuffer alias, keyboard, timers/RTC, power
+   management, peripheral map, interrupt sources.
 2. [`02-addin-abi.md`](02-addin-abi.md) — `.d01` format, entry/exit contract,
-   data/text windows, syscall dispatcher, verified syscalls, gateway stubs,
-   exception entry.
-3. [`03-memory-mmu.md`](03-memory-mmu.md) — address spaces, SH-4A
-   MMU/PMB registers, PMB constraints, firmware MMU and `0x60000000` P0-window
-   code, runtime allocator tables.
+   data/text windows, loader buffers and size limits, syscall dispatcher,
+   verified syscalls, gateway stubs, exception entry.
+3. [`03-memory-mmu.md`](03-memory-mmu.md) — address spaces, physical layout
+   and aliases, SH-4A MMU/PMB registers, PMB constraints, firmware MMU and
+   `0x60000000` P0-window code, out-of-image buffers, factory memory tests,
+   runtime allocator tables.
 4. [`04-storage.md`](04-storage.md) — file API layer, static file objects,
-   MMCIF/eMMC controller, DMA, interrupts, SDHI, storage limits.
+   MMCIF/eMMC controller, DMA, interrupts, cached CID/CSD/EXT_CSD and
+   geometry, raw-block helper behavior, backup/read-only limits, SDHI.
 5. [`05-audio.md`](05-audio.md) — FSI, SPU2, I2C0 codec control, register
-   tables, A44C volume/control block, audio call graph, internal gateway ABI,
-   limits.
+   tables, A44C volume/control block, PCM staging/non-blocking paths, file
+   I/O interaction, cancellation limits, audio call graph, internal gateway
+   ABI.
 6. [`06-firmware-image.md`](06-firmware-image.md) — 16 MiB P1 image layout,
    executable/data regions, dispatch tables, module headers, subsystem entry
    points, image scope limits.

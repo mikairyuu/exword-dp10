@@ -6,7 +6,7 @@
 
 ## Scope `[STATIC]`
 
-The firmware image examined here is a 16 MiB P1 RAM image covering
+The firmware image is a 16 MiB P1 RAM image covering
 `0x8C000000..0x8CFFFFFF`. It contains the running OS image and runtime data,
 not persistent eMMC contents.
 
@@ -36,6 +36,10 @@ again at `0x8C004134`.
   `0x8C5B6DC0`.
 - `0x8C5BE000..0x8CDAEFFF`: runtime data, globals, file table, audio buffers,
   K heap and sparse gaps.
+- `0x8CA00000..0x8CA527FF`: framebuffer pixels. The P2 framebuffer window
+  `0xACA00000` aliases P1/physical `0x8CA00000`, so the `0x52800`-byte
+  framebuffer is embedded inside this 16 MiB dump rather than being a
+  separate RAM block (`03-memory-mmu.md`).
 - `0x8CDAF000..0x8CFFFFFF`: zero-filled in this image.
 
 Large nonzero `0xFF` regions exist in the data area (for example
@@ -91,8 +95,10 @@ size calculation described in `03-memory-mmu.md`.
 ## Image-level limits `[STATIC]`
 
 - Only the P1 block `0x8C000000..0x8CFFFFFF` is present.
-- Other P1 blocks, for example the stack area around `0x8D000000`, are
-  outside the image.
+- Other P1 blocks are outside the image. Observed add-in SP is
+  `0x8D1FFF78`; `0x8D000000..0x8D1FFFFF` appears to be a 2 MiB stack gap
+  below an inferred `0x8D200000` top (`[HYP]`), and OS buffers/workspaces are
+  referenced from `0x8D200000` upward (see `03-memory-mmu.md`).
 - The `0xFD800xxx` RSRAM area itself is outside the image. Its executable
   contents are nevertheless recoverable statically: the startup routine
   `0x8C01C2E2` copies the in-image blob `0x8C322AD8..0x8C32606B` to

@@ -12,8 +12,9 @@
     executable image starts at `0x70000080`.
   - DATA base `0x74000000`; the first `0x4C` bytes are reserved, with
     `*(uint32_t *)0x74000000` storing the OS syscall dispatcher address.
-  - DATA window length in the header is `0x00008000` bytes
-    (`0x74000000..0x74007FFF`).
+  - Default linker DATA window is `0x00008000` bytes (`0x74000000..0x74007FFF`);
+    the header `+0x34` field holds `0x00008000` in built images, but loader
+    `0x8C03BD0E` does not read it.
 
 Header fields:
 
@@ -23,14 +24,26 @@ Header fields:
 | `+0x10` | — | module name (up to 6 characters from build `-m`) |
 | `+0x20` | 4 | observed bytes `01 00 00 00`; loader requires the 16-bit word at `+0x22` to be zero |
 | `+0x28` | 4 | ASCII `L000` |
-| `+0x2C` | 4 | u32 TEXT base `0x70000000` (big-endian in built images) |
-| `+0x30` | 4 | u32 DATA base `0x74000000` (big-endian in built images) |
-| `+0x34` | 4 | u32 DATA length `0x00008000` (big-endian in built images) |
+| `+0x2C` | 4 | u32 TEXT base `0x70000000` (big-endian in built images); loader uses this field |
+| `+0x30` | 4 | u32 DATA base `0x74000000` (big-endian in built images); loader uses this field |
+| `+0x34` | 4 | u32 DATA length `0x00008000` (big-endian in built images); not read by loader `0x8C03BD0E` |
 
 - The default linker layout places `.text` at `0x70000080`, `.data` at
-  `0x7400004C`, and `.bss` after `.data`.
-- Initialized `.data` is stored in the add-in image and copied to the DATA
-  window by startup code.
+  `0x7400004C`, and `.bss` after `.data`. Linker limits are ROM
+  `0x70000080` length `0x1FF80` (ends `0x70020000`) and RAM `0x7400004C`
+  length `0x7FB4` (ends `0x74008000`).
+- Loader base selection and range checks (`0x8C03BD0E` / `0x8C03BCF4`):
+  header bases at `+0x2C`/`+0x30` replace zero values with
+  `0x70000000`/`0x74000000`; sizes come from load arguments, not header
+  `+0x34`. The validator requires `lo <= base`, `base < hi`,
+  `lo <= base + size` and `base + size < hi`. TEXT is checked against
+  `[0x70000000, 0x74000000)`; DATA is checked against a literal upper limit
+  `0x77FFFFFF`.
+- Initialized `.data` is stored in the add-in image and copied from `_etext`
+  to the DATA window by the add-in CRT0 (`__copy_data`), which also zeroes
+  `.bss`; the loader does not initialize `.data` or `.bss`.
+- Add-in `sbrk` in libdataplus additionally caps the heap at `0x74008000`;
+  this is a library convention, not an independently enforced OS limit.
 - Add-in package metadata consists of `diction.htm`, `infodp3.htm` through
   `infodp15.htm`, `infogt3.htm` through `infogt15.htm`, empty `fileinfo.cji`,
   and one `<name>.d01`. `infogt*.htm` references the add-in module with
@@ -60,7 +73,7 @@ entries:
 
 | Entry | Address | Observed role |
 |---:|---|---|
-| 0 | `0x8C03BE16` | load/validate D01 file (header checks, section probes, loader-state setup) |
+| 0 | `0x8C03BE16` | load/validate D01 file (header checks, section checks, loader-state setup) |
 | 1 | `0x8C03BE12` | returns 0 |
 | 2 | `0x8C03C110` | clear loader state and invalidate `0x70000000..0x80000000` TLB range |
 | 3 | `0x8C03C160` | file/header load path |
@@ -78,10 +91,18 @@ Other observed loader facts:
   `0x70000000` / `0x74000000` when zero; `0x8C03BD0E` writes the resulting
   window bounds and backing pointers into the loader-state globals listed in
   `03-memory-mmu.md`.
-- The loader probes the strings `sys0` and `data` with helper `0x8C032F40`
-  during the load path.
+- The loader searches for the strings `sys0` and `data` with helper
+  `0x8C032F40` during the load path.
 - `0x8C03C160` calls `0x8C0B027C` (a small-size `memcpy` dispatch helper) with
   length `0x80`, transferring the 128-byte header.
+- Launcher buffers: file contents are placed at `0x8C9D8000` with a nominal
+  maximum of `0x20000` bytes (`0x8C9D8000..0x8C9F7FFF`); DATA backing is
+  `0x8C9D0000` with `0x8000` bytes. The nominal file buffer overlaps OS
+  scratch/working references at `0x8C9E0000..0x8C9F1174` (for example the
+  `akmcmd.txt` parse buffer at `0x8C9F10A8` and count at `0x8C9F1170`).
+  Without an established mutual-exclusion guarantee, the conservative
+  overlap-free add-in file limit is `0x8000` bytes
+  (`0x8C9D8000..0x8C9DFFFF`).
 - Add-in pages are mapped lazily by the TLB-miss dispatcher at `0x8C09E9CA`
   rather than by static page tables in the image (see `03-memory-mmu.md`).
 
@@ -151,7 +172,7 @@ nop
 
 - Stubs are internal P1 dispatch gates with no bounds metadata; all 17
   tables have been resolved to in-image rodata and code targets. The
-  corrected logical table total is 532 entries (`10-rsram-services.md`).
+  logical table total is 546 entries (`10-rsram-services.md`).
 - Stub assignment is through the RSRAM service-slot table
   `0xFD800320..0xFD800364`, initialized by `0x8C01C154`; it has 18 words,
   with slot `0xFD80034C` left unset. Slot order is not the same as stub

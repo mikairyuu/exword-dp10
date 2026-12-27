@@ -80,20 +80,27 @@ Names and argument conventions for the entries below match the public
   P1 gateway stub (for example `0xFD800334` → stub `0x8C004060` → table
   `0x8C1787B8` → `0x8C02Fxxx..0x8C031xxx` backends), not an unresolved
   outside-image function. See `10-rsram-services.md`.
+- **Raw storage limits**: no public syscall exposes raw MMCIF block access or
+  partition selection. Internal reads via `0x8C02AAAA` cover only the
+  currently selected partition; boot/GP access needs CMD6 configuration
+  writes and RPMB lacks an authentication protocol in the image
+  (`04-storage.md`).
 - **Audio**: the syscall table has no direct target in the audio driver
   cluster, but gateway/service-wrapper expansion reaches audio targets
   (`FD800348` → table `0x8C175BA0`, `FD800324` → table `0x8C175D14`).
-  Many file-related syscalls can also notify the drive/media layer
-  (`0x8C067D3A` → `0x8C048FBE`), which invokes audio cleanup
-  (`0x8C00B0E8`, `0x8C004A5C` → `0x8C0698D4`). This is not equivalent to a
-  documented public PCM streaming API; see `05-audio.md` and
+  File-related syscalls update drive/media access counters
+  (`0x8C067D3A`/`0x8C067D36`, counters `0x8C61E084`/`0x8C61E085`); ordinary
+  file calls do not stop PCM, but when transition flags are armed and the
+  counters drain, `0x8C048FBE` can invoke cleanup (`0x8C00B0E8`,
+  `0x8C004A5C` → `0x8C0698D4`) and the power/standby path. This is not
+  equivalent to a documented public PCM streaming API; see `05-audio.md` and
   `10-rsram-services.md`.
 - **String/memory utilities**: `0x66..0x6D` and `0x16A` are named above.
 - **Service-layer cross-reference**: across the 586 entries, 322 have a
   path in static call-site analysis to at least one of the 264 fixed-index
   service wrappers (`0x8C57E614..0x8C57F26F`), and 160 wrappers have at
   least one such syscall path; computed indirect calls are not followed.
-  All 17 P1 gateway tables (532 logical entries) resolve to in-image
+  All 17 P1 gateway tables (546 logical entries) resolve to in-image
   targets; per-slot details and complete wrapper/table mappings are in
   `10-rsram-services.md`.
 - **Remaining entries**: many targets are higher-level OS/application
