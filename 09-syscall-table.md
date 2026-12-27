@@ -73,17 +73,29 @@ Names and argument conventions for the entries below match the public
 
 ## Subsystem and reachability notes `[STATIC]`
 
-- **Storage**: public file/disk syscalls are `0x31..0x41`. The file API wrappers
-  live in `0x8C4AAxxx` / `0x8C57Exxx`. Some entries dispatch through
-  outside-image slots at `0xFD800328`, `0xFD800330`, `0xFD800334`,
-  `0xFD800340`, `0xFD800344`, `0xFD80035C`, and `0xFD800324`
-  (for example `0x33`, `0x35`, `0x36`, `0x41`).
-- **Audio**: a static call-graph walk from all 586 syscall targets
-  (Ghidra-resolved direct and computed calls) reaches no function in the
-  audio driver clusters (`0x8C068xxx..0x8C06Bxxx`, PCM/voice engine,
-  codec I2C paths). Audio-related helpers are reachable from internal
-  P1 gateways `0x8C004000` and `0x8C004010` instead (see `05-audio.md`).
+- **Storage**: public file/disk syscalls are `0x31..0x41`. The file API
+  wrappers live in `0x8C4AAxxx` / `0x8C57Exxx`. They load service slots such
+  as `0xFD800334` (file/volume API), `0xFD800328` (display/UI) and
+  `0xFD80032C` (drive/media transaction). Each slot contains an in-image
+  P1 gateway stub (for example `0xFD800334` → stub `0x8C004060` → table
+  `0x8C1787B8` → `0x8C02Fxxx..0x8C031xxx` backends), not an unresolved
+  outside-image function. See `10-rsram-services.md`.
+- **Audio**: the syscall table has no direct target in the audio driver
+  cluster, but gateway/service-wrapper expansion reaches audio targets
+  (`FD800348` → table `0x8C175BA0`, `FD800324` → table `0x8C175D14`).
+  Many file-related syscalls can also notify the drive/media layer
+  (`0x8C067D3A` → `0x8C048FBE`), which invokes audio cleanup
+  (`0x8C00B0E8`, `0x8C004A5C` → `0x8C0698D4`). This is not equivalent to a
+  documented public PCM streaming API; see `05-audio.md` and
+  `10-rsram-services.md`.
 - **String/memory utilities**: `0x66..0x6D` and `0x16A` are named above.
+- **Service-layer cross-reference**: across the 586 entries, 322 have a
+  path in static call-site analysis to at least one of the 264 fixed-index
+  service wrappers (`0x8C57E614..0x8C57F26F`), and 160 wrappers have at
+  least one such syscall path; computed indirect calls are not followed.
+  All 17 P1 gateway tables (532 logical entries) resolve to in-image
+  targets; per-slot details and complete wrapper/table mappings are in
+  `10-rsram-services.md`.
 - **Remaining entries**: many targets are higher-level OS/application
   services (dictionary, content, UI, file wrappers, update/factory tools).
   A per-entry behavioural specification for all entries is not yet complete;

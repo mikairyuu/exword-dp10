@@ -127,17 +127,44 @@ calculation; the actual TLB/PMB state is not independently established by the
   bits 31:24, UB at bit 9, V at bit 8, SZ at bits 7/4, C at bit 3 and WT at
   bit 0 (see the PMB entry layout above).
 - Entries 10-15 of the PMB arrays are not written by this routine.
+- The routine constructs the address-array base as
+  `0xF7100000 + 0xFF000000` (i.e. `0xF6100000`); it does not contain a direct
+  `0xF6100000` literal.
 - No reference to `0xE5200840` other than this loader was found in the 16 MiB
   image, no code in the image writes the 0x50-byte table, and no direct
-  caller/literal pointer to `0x8C2ADB10` was found in the 16 MiB image.
-  Other ILRAM references use `0xE5200000..0xE520001F` as a 32-byte zero/pattern
-  scratch source or destination for DMAC channel 4 helpers (DMAC channel 4
-  registers at `0xFE008070..0xFE00807C`), not the PMB table.
+  caller/literal pointer to `0x8C2ADB10` was found in the 16 MiB image. A
+  full-image review found no other instruction or routine that accesses
+  PMB address/data arrays through another path. Other ILRAM references use
+  `0xE5200000..0xE520001F` as a 32-byte zero/pattern scratch source or
+  destination for DMAC helpers (DMAC channel 4 registers at
+  `0xFE008070..0xFE00807C`), not the PMB table.
 - The ILRAM source table is not part of the 16 MiB P1 image. Its initial
   contents are therefore not established by the image, and the loader would
   read it only as initialization data; it is not proof of the current PMB array
   contents. Which outside-image boot code populated it and whether the loader
   was actually executed are likewise not established by the image.
+
+### PMB research update `[STATIC][DOC]`
+
+- A full-image search found no alternative PMB initialization routine:
+  `0x8C2ADB10` is the only PMB-array writer in the image, and no caller is
+  known for it.
+- The public SH7734 manual (`[DOC]`, section 2.7.9) documents the 32-bit
+  boot reset state as two valid 512-MiB entries: P1 VPN `0x80` → PPN `0x00`
+  with C=1/WT=1, and P2 VPN `0xA0` → PPN `0x00` with C=0; entries 2..15
+  have V=0. This is a reset-default description, not a measurement of the
+  live DY800 PMB.
+- A read-only live PMB probe must execute from privileged P1/P2 code on a
+  page whose PMB `C` bit is 0. No current page is independently established
+  to satisfy that in the available static/hardware evidence; the P2 alias
+  (`0xACxxxxxx` for image addresses `0x8Cxxxxxx`) is only a candidate if the
+  reset P2 C=0 entry is still in effect (`[HYP]`). Reading the PMB arrays
+  cannot bootstrap that proof without risking a PMB-access exception.
+- Therefore no live PMB-array read (which would be read-only, with no PMB
+  writes) is claimed here. If hardware work resumes, first establish an
+  uncached `C=0` P1/P2 execution page without changing mappings, then read
+  `0xF6100000 + i*0x100` and `0xF7100000 + i*0x100` for `i=0..15` and issue
+  no PMB writes.
 
 ### ILRAM reuse after boot `[STATIC][DOC]`
 

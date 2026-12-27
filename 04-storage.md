@@ -36,12 +36,19 @@ Public file syscalls:
   `(object, 0, 84)` to clear an object.
 - `0x8C58031C` is an optimized `memset`.
 - Backend wrappers in `0x8C57E5xx..0x8C57Fxxx` (for example `0x8C57EDB8`,
-  `0x8C57ECE0`, `0x8C57F5C8`, `0x8C57EDD0`) load function pointers from the
-  `0xFD800xxx` service/control area and dispatch through them. That area is
-  outside the 16 MiB P1 image, so the concrete filesystem backend behind the
-  VFS layer is not visible in the image.
+  `0x8C57ECE0`, `0x8C57EDD0`) load the `0xFD800334` service slot, which points
+  to the in-image P1 gateway stub `0x8C004060`; that stub indexes the
+  in-image table `0x8C1787B8` and resolves to backend functions such as
+  `0x8C02FB04`, `0x8C02FC62`, `0x8C02FDE2`, `0x8C030084`, `0x8C0302F4`,
+  `0x8C030402`, `0x8C030554`, `0x8C03077A` and `0x8C030C58`. The concrete
+  filesystem/volume backend is therefore visible behind the VFS layer
+  (`10-rsram-services.md` has the complete slot/table/wrapper mapping).
 - Other observed slots used by platform/MMCIF code: `0xFD803B00`,
-  `0xFD803D28`, `0xFD803D2C`, `0xFD803D30`.
+  `0xFD803B04` (512-byte EXT_CSD cache), `0xFD803D24` (SEC_COUNT),
+  `0xFD803D28`, `0xFD803D2C`, `0xFD803D30`. These slots are outside the
+  16 MiB image (runtime contents are not present), but their writers and
+  readers in both the main image and the recovered RSRAM duplicate MMCIF
+  driver are identified in `10-rsram-services.md`.
 
 ## MMCIF / internal eMMC `[STATIC][DOC]`
 
@@ -109,8 +116,11 @@ Command constants in firmware:
 - Block wrappers: `0x8C06F7EA` (via `0x8C02A848`), `0x8C06F95C` (via
   `0x8C02967A`); setup/init `0x8C06FB90`, `0x8C06FBD2` (`0x8C06FBD2` calls
   `0x8C06FA82`).
-- Internal MMCIF init and runtime state use the outside-image slots listed
-  above; the complete filesystem policy is not inside the 16 MiB image.
+- Internal MMCIF init and runtime state use the slots listed above. The
+  main-image driver is in this image; the startup-relocated RSRAM blob also
+  contains a parallel MMCIF/eMMC implementation (`0xFD801064..0xFD801B5A`)
+  that shares the same cached EXT_CSD/geometry slots. Raw-block access and
+  partition selection remain internal, with no public syscall.
 
 ### Raw-block access limitation `[STATIC]`
 
@@ -118,8 +128,11 @@ Command constants in firmware:
   targets, and no documented public raw-block API was found in the analysed
   code.
 - This does **not** prove that no raw-block service exists elsewhere:
-  it could be reachable through unanalysed wrappers, internal P1 gateways, or
-  the outside-image `0xFD800xxx` service area.
+  it could be reachable through unanalysed wrappers or privileged code
+  executing in the firmware. The recovered RSRAM blob contains its own
+  MMCIF/eMMC implementation, but none of the 17 resolved P1 gateway tables
+  targets `0xFD801xxx`, so that duplicate driver is not exposed through the
+  gateway/wrapper layer either (`10-rsram-services.md`).
 - The 16 MiB image is a RAM image. It does not contain eMMC boot partitions,
   the partition table, CID/EXT_CSD, or user-area data, and no full-flash
   restore implementation is present in the analysed code.
@@ -276,10 +289,11 @@ helpers:
   (`PARTITION_ACCESS=0`); when set, `0..3` select GP0..GP3 (`4..7`)
 - `0x8C02ACFA` reads the currently selected access value from cached EXT_CSD
 
-The cached EXT_CSD / card information lives in the outside-image service area
-(`0xFD803B04..`, with other fields at `0xFD803B93..0xFD803B95` and
+The cached EXT_CSD / card information lives in the outside-image RSRAM state
+area (`0xFD803B04..`, with other fields at `0xFD803B93..0xFD803B95` and
 `0xFD8039FC`/`0xFD803D24`), so its runtime contents are not present in the
-16 MiB snapshot.
+16 MiB snapshot. The RSRAM duplicate MMCIF driver that populates these
+fields is relocated from `0x8C322AD8`; see `10-rsram-services.md`.
 
 ### Backup completeness and recovery requirements `[STATIC][HYP]`
 

@@ -149,12 +149,24 @@ nop
   nop
   ```
 
-- Stubs are internal P1 dispatch gates with no bounds metadata; tables are
-  packed consecutively in rodata.
-- Table for stub `0x8C004010`: `0x8C175D14`; its first seven entries form the
+- Stubs are internal P1 dispatch gates with no bounds metadata; all 17
+  tables have been resolved to in-image rodata and code targets. The
+  corrected logical table total is 532 entries (`10-rsram-services.md`).
+- Stub assignment is through the RSRAM service-slot table
+  `0xFD800320..0xFD800364`, initialized by `0x8C01C154`; it has 18 words,
+  with slot `0xFD80034C` left unset. Slot order is not the same as stub
+  order (for example, stub `0x8C004020` is slot `0xFD800320`, and
+  `0x8C004010` is slot `0xFD800324`).
+- Table for stub `0x8C004010`: `0x8C175D14`; its seven entries form the
   system-sound/volume control interface documented in `05-audio.md`.
-- Other gateways dispatch to internal UI, string, display, file and middleware
-  routines.
+- Table lengths must stop at adjacent data/tables: `0x8C17EB3C` has 20
+  entries and is followed by the separate 6-entry D01-loader table
+  `0x8C17EB8C`; `0x8C1CCBA0` has 6 code targets followed by four
+  exception-message string pointers.
+- Other gateways dispatch to display/UI/LCDC, file API, drive access,
+  font/text rendering, image codecs, USB host, board/battery utilities and
+  middleware routines; per-slot roles and complete mappings are in
+  `10-rsram-services.md`.
 
 ## Exception and interrupt entry `[STATIC][DOC]`
 

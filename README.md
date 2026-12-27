@@ -60,6 +60,9 @@ XD-G4800.
 9. [`09-syscall-table.md`](09-syscall-table.md) — resolved 586-entry syscall
    address index, verified named syscalls, thunk resolution, subsystem and
    reachability notes.
+10. [`10-rsram-services.md`](10-rsram-services.md) — relocated `0xFD800400`
+    RSRAM blob, low-power/MMCIF functions, 18 service slots, 17 P1 gateway
+    tables/wrappers, priority-interface cross-reference and PMB update.
 
 ## License
 

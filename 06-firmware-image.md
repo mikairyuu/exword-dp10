@@ -66,6 +66,8 @@ memory.
 | MMCIF init / helpers | `0x8C02AD2A`, `0x8C028DB8..0x8C02AC60` |
 | MMU/TLB/`0x60000000`-window helpers | `0x8C09E3D0..0x8C09E730`; TLB miss dispatcher `0x8C09E9CA`; TLB-load helpers `0x8C09E40A`/`0x8C09E440` |
 | PMB loader | `0x8C2ADB10` (reads pairs from ILRAM `0xE5200840`) |
+| RSRAM service blob | `0x8C322AD8..0x8C32606B` copied to `0xFD800400`; entry pointer slot `0xFD803A04`; see `10-rsram-services.md` |
+| Gateway-slot initializer | `0x8C01C154` fills `0xFD800320..0xFD800364` with 17 P1 gateway stubs (one slot unset) |
 | D01 loader gateway | stub `0x8C0040A0`, table `0x8C17EB8C`, load path `0x8C03BE16`, reset `0x8C03C110` |
 | Factory PCM test menu | `0x8C087338` and related routines (not a public ABI) |
 | Factory eMMC/backup test code | e.g. `0x8C08EB5C`, `0x8C07F812`, `0x8C08F82C` (not a public ABI) |
@@ -91,15 +93,20 @@ size calculation described in `03-memory-mmu.md`.
 - Only the P1 block `0x8C000000..0x8CFFFFFF` is present.
 - Other P1 blocks, for example the stack area around `0x8D000000`, are
   outside the image.
-- The `0xFD800xxx` service/pointer area, including slots referenced by file
-  API wrappers and MMCIF helpers, is outside the image.
+- The `0xFD800xxx` RSRAM area itself is outside the image. Its executable
+  contents are nevertheless recoverable statically: the startup routine
+  `0x8C01C2E2` copies the in-image blob `0x8C322AD8..0x8C32606B` to
+  `0xFD800400..0xFD803993` and publishes `0xFD800400` at `0xFD803A04`.
+  The service-slot table at `0xFD800320..0xFD800364` is written by
+  `0x8C01C154`; the 17 gateway stubs it references dispatch to in-image
+  rodata tables and implementations (see `10-rsram-services.md`). Runtime
+  state around `0xFD803xxx` is still not part of the 16 MiB image.
 - ILRAM (`0xE5200000`) is outside the image; the PMB source table at
   `0xE5200840` is not included. In the SH7734 flash/MMC/eSD boot modes the
   first 16 KiB of the boot device is copied to ILRAM and executed there, so
-  boot-stage code and data also occupy this range. At runtime the OS copies
-  an RSRAM service blob (`0x8C322AD8..0x8C32606B`) to `0xFD800400`; that
+  boot-stage code and data also occupy this range. At runtime the RSRAM
   blob's MMCIF block-read path uses `0xE5200804..0xE5200A03` as a 512-byte
   buffer, overlapping the documented PMB table address. See
-  `03-memory-mmu.md`.
+  `03-memory-mmu.md` and `10-rsram-services.md`.
 - The image contains RAM resident code and data; it does not contain eMMC
   boot partitions, partition tables, CID/EXT_CSD, or eMMC user-area data.

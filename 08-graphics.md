@@ -17,9 +17,11 @@
 - Syscall `0x01` is a thin rectangle-refresh wrapper: entry `0x8C530EB4`
   validates display state, converts `(x,y,w,h)` to the rectangle
   `(x+0x30, y, x+0x30+w-1, y+h-1)` (width masked with `0x0FFF`) and
-  tail-calls the out-of-image service
-  table at `*(0xFD800328)` with index `0x14` (20). The refresh
-  implementation is outside the 16 MiB snapshot.
+  tail-calls wrapper `0x8C57E860` (`*(0xFD800328)`, service index `0x14`
+  (20)). That slot holds in-image gateway stub `0x8C004030`, which indexes
+  in-image table `0x8C177FD8[20]` = `0x8C01F3BC`. The rectangle-refresh
+  implementation is therefore inspectable statically; see
+  `10-rsram-services.md`.
 - The LCDC driver is a table-driven internal driver (`0x8C178FC8`) using the
   SH7724 LCDC register layout at `0xFE940000` with a side-B mirror at
   `0xFE941000`. It supports one-shot, partial-screen, double-buffered side
@@ -80,13 +82,18 @@
 - `0x8C57E860` is an 8-byte indirect service gateway:
   ```asm
   mov.l  @(pc), r1      ; literal = 0xFD800328
-  mov.l  @r1, r1        ; service function pointer
+  mov.l  @r1, r1        ; gateway stub pointer
   jmp    @r1
   mov    #0x14, r0      ; service index 20
   ```
   Because it uses `jmp`, the service returns directly to the syscall
-  caller. `0xFD800328` and its target are outside the 16 MiB snapshot;
-  the service implementation cannot be inspected statically.
+  caller. At startup `0x8C01C154` installs gateway stub `0x8C004030` at
+  `0xFD800328`; the stub dispatches through table `0x8C177FD8` to index
+  20 = `0x8C01F3BC`. `0x8C01F3BC` clips the requested rectangle to the
+  panel bounds (`0x140` rows, `0x210`-pixel stride), calls LCDC helper
+  `0x8C01F746`, programs window/framebuffer transfer state, and pushes
+  RGB565 scanlines. The slot area is outside the 16 MiB image, but the
+  stub, table, and implementation are all in the image.
 
 Call tree:
 
@@ -94,9 +101,10 @@ Call tree:
 add-in / firmware caller
   -> syscall dispatcher 0x8C5381C4 (r0=0x01)
     -> table[0x01] = 0x8C530EB4
-      -> 0x8C57E860
-        -> (*(0xFD800328))(r0=0x14, r4=&rect)
-           [outside image; implementation unresolved]
+      -> 0x8C57E860 (index 20)
+        -> slot 0xFD800328 -> stub 0x8C004030
+          -> table 0x8C177FD8[20] = 0x8C01F3BC
+             -> LCDC rectangle refresh path (0x8C01F746, framebuffer 0xACA00000)
 ```
 
 - Hardware-verified public use: `(r4=-48, r5=0, r6=528, r7=320)` produces
@@ -679,8 +687,8 @@ words stored around `0x8C5B6234`/`0x8C5B623A`.
 | `0x11` | `0x8C53073C` | pops/consumes the first entry of the 128-entry table pointed to from `0x8C817490` through wrapper `0x8C57E848` (`FD800328[15]`), shifts the remaining 127 entries down and zeroes the last slot |
 | `0x12` | `0x8C535298` | selects a value from its first byte (`0x0A`→250, `0x14`→500, `0x28`→constant, else 125), calls `0x8C53547C` unless `*0x8C7E8C58 == 1`, then masks and passes the second word to `0x8C535484`; output/role not fully resolved |
 
-Key service-table wrappers used by the display/UI layer (the service
-implementations are outside the 16 MiB snapshot):
+Key service-table wrappers used by the display/UI layer (slots resolve
+through in-image gateway table `0x8C177FD8`; see `10-rsram-services.md`):
 
 | Wrapper | Table / index | Used for |
 |---|---|---|
@@ -699,9 +707,16 @@ implementations are outside the 16 MiB snapshot):
 | `0x8C57E8D8` | `FD800328[86]` | rectangle paint/line helper |
 | `0x8C57E8E4` | `FD800328[82]` | display/update state notification |
 
-The actual service implementations at `0xFD800xxx` are not present in
-the P1 image; their exact call signatures beyond the observed wrappers
-are unresolved.
+The slot values at `0xFD800xxx` store gateway stubs rather than direct
+function pointers. Table `0x8C177FD8` (117 entries) dispatches the display
+wrappers to in-image implementations. Selected resolved targets:
+`0x8C57E860` (`FD800328[20]`) → `0x8C01F3BC`; `0x8C57E7D0` (`[52]`) →
+`0x8C006E10`; `0x8C57E854` (`[23]`) → `0x8C01F296`; `0x8C57E7C4` (`[24]`)
+→ `0x8C006D28`; `0x8C57E7E8` (`[25]`) → `0x8C006E1C`; `0x8C57E7A0` (`[26]`)
+→ `0x8C006EDC`; `0x8C57E878` (`[11]`) → `0x8C00730C`; `0x8C57E884` (`[13]`)
+→ `0x8C00764A`; `0x8C57E830` (`[112]`) → `0x8C00879C`; `0x8C57E83C`
+(`[48]`) → `0x8C008786`. The complete wrapper/table map is in
+`10-rsram-services.md`.
 
 ### Internal LCDC/OpenVG APIs (not public syscalls)
 
@@ -746,9 +761,11 @@ are unresolved.
 
 ## Unresolved limits and cautions
 
-- `0xFD800328` (and other `0xFD800xxx` service/pointer tables) are not in
-  the 16 MiB snapshot; syscall `0x01`'s actual refresh/flip wait and
-  error behavior cannot be verified statically.
+- The `0xFD800xxx` slots themselves are outside the 16 MiB snapshot, but
+  their startup contents (17 gateway stubs in `0xFD800320..0xFD800364`)
+  and the in-image dispatch tables are recoverable statically. Syscall
+  `0x01` resolves to `0x8C01F3BC`; its exact LCDC timing/flip-wait and error
+  behavior still require hardware verification.
 - The exact DY800 silicon identity for the `0xFE600000` block is not
   confirmed by a public datasheet. The firmware calls it GPVG/OpenVG
   (`Cepheus5 R-GPVG`), but its interrupt codes `0x780/7A0/7C0` are those

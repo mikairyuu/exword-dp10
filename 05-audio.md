@@ -649,26 +649,41 @@ pattern/timer sequence using direct coarse/fine volume.
 
 ## Add-in audio interface limits `[STATIC]`
 
-- Static call-graph analysis from all 586 public syscall targets (following
-  Ghidra-resolved direct and computed call references) reaches no function in
-  the audio driver clusters (`0x8C068xxx..0x8C06Bxxx`, PCM/voice helpers, or
-  codec I2C paths).
-- The same analysis from the 17 P1 gateway stubs reaches audio engine code
-  only through the internal gateway tables:
-  - `0x8C004010` → table `0x8C175D14`: entries 0-6 are the system
-    sound/volume interface below.
-  - `0x8C004000` → table `0x8C175BA0` (39 entries): entries 0 (`0x8C0048C6`),
-    1 (`0x8C004A5C`), 2 (`0x8C004B20`), 25 (`0x8C005980`), 28
-    (`0x8C005DFE`), 35 (`0x8C005FE2`), 36 (`0x8C005F76`), and 37
-    (`0x8C005C84`) reach audio/voice engine code. Other entries are test/UI
-    and helper routines.
+- Static call-site analysis from all 586 public syscall targets, expanded
+  through the P1 gateway/service wrappers, reaches audio/voice engine code in
+  `0x8C069xxx..0x8C06Cxxx`. Direct-only analysis that does not resolve the
+  `0xFD800xxx` service wrappers misses these paths.
+- The audio/media entry points are internal gateway tables:
+  - `FD800324` / stub `0x8C004010` → table `0x8C175D14` (7 entries):
+    entries 0-6 are the system sound/volume interface below. Its wrappers
+    are used by a small set of syscall paths (`0x10A`, `0x10B`, `0x4D`,
+    `0x21D` in static call-site analysis).
+  - `FD800348` / stub `0x8C004000` → table `0x8C175BA0` (39 entries):
+    entries 0 (`0x8C0048C6`), 1 (`0x8C004A5C`), 2 (`0x8C004B20`), 25
+    (`0x8C005980`), 28 (`0x8C005DFE`), 35 (`0x8C005FE2`), 36
+    (`0x8C005F76`), and 37 (`0x8C005C84`) reach audio/voice engine code.
+    Other entries are test/UI and helper routines. Static call-site analysis
+    links 26 of its 30 wrappers to syscall paths.
+  - `FD800320` / stub `0x8C004020` → table `0x8C175D30` (91 entries) is a
+    TTS/text-processing service (`[HYP]` naming) adjacent to the TTS rodata;
+    none of its five wrappers is reached by direct call-site analysis from
+    the syscall table.
   - Because `0x8C004000` is an internal P1 dispatch table and its entries
     assume engine state, its audio entries are not a documented public add-in
     ABI.
 - The P1 gateway `0x8C004010` exposes system-sound/volume control only.
+- A concrete indirect syscall→audio path exists through drive/media
+  transaction handling: file backend functions call `0x8C067D3A`
+  (drive-access begin/end), which calls `0x8C048FBE`; that function calls
+  system-sound cleanup `0x8C00B0E8` and table entry `0x8C004A5C`
+  (`FD800348[1]`, which reaches `0x8C0698D4`). Thus file-related syscalls
+  can trigger audio quiesce/cleanup even though they do not expose an audio
+  streaming API. The complete wrapper/table database is in
+  `10-rsram-services.md`.
 - Direct P1 calls to `0x8C0170C2`, `0x8C01719E`, `0x8C069450`, and
   `0x8C0694C8` exist in firmware but are not documented public add-in
   contracts and operate on shared audio contexts, I2C0, and interrupt state.
-- A public PCM streaming API was not identified in the analysed image; this
-  does not establish that no audio-related service exists through other
-  wrappers, unresolved indirect calls or outside-image service slots.
+- A documented public PCM streaming API was not identified in the analysed
+  image; system-sound and factory/TTS paths are internal. This does not
+  establish that no audio-related service exists through other wrappers or
+  unresolved indirect calls.
