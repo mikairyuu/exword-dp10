@@ -328,19 +328,273 @@ performs teardown. Capture/transfer calls enter
 `0x8C0180BA`, which run the buffer engine (`0x8C019274`, `0x8C01A58C`,
 `0x8C01A6D0`).
 
-### Minimal PCM feed: static options and limits `[HYP]`
+### Mode-0 PCM playback lifecycle `[STATIC]`
 
-- No public syscall interface to the PCM engine was found (see reachability
-  below). The test-menu paths above rely on shared engine globals and
-  hardware state and are not a documented add-in ABI.
-- Using them from an add-in would require reproducing the engine state
-  (`0x8C6033A8`, `0x8C603460`, global `0x8C61A7xx` playback state) and
-  calling the internal setup/feed/teardown sequence; this has not been
-  validated on hardware.
-- A direct FSI FIFO feed would avoid the SPU2 DSP path but is constrained by
-  the 256-word FIFO, polling/CPU cost, missing DMAC FSI request, and possible
-  contention with active SPU2 output.
-- Hardware validation of any PCM feed path is still pending.
+The factory `PCM Play(from SD)` menu uses the internal gateway `0x8C004000`
+entry 0 (`0x8C0048C6`), entry 37 (`0x8C005C84`) and entry 1 (`0x8C004A5C`).
+All three are internal firmware entry points, not documented public add-in
+contracts.
+
+| Function | Signature / role |
+|---|---|
+| `0x8C0048C6` | `int f(int mode, int arg2, uint32_t arg3, int arg4)`: initialize/select media engine; PCM setup is `f(0, 0, 0, 0)`, returns 0 on success. Calls `0x8C016BC2(0)`. |
+| `0x8C016BC2` | `int f(int mode, ...)`: waits for `0x8C0698D4()` idle, clears engine/mode-specific state and records mode at `0x8C6033B0`. For mode 0 it returns without TTS/voice initialization. |
+| `0x8C005C84` | `int f(int rate_code, const char *path, uint32_t *status)`: check `0x8C070C9C() & 2 == 0` and mode 0, set rate code/path, then call `0x8C017D78`. Returns 0 success, 1 unavailable/failure, 3 invalid/not-ready, 4 when the media layer returns `-2`. |
+| `0x8C017D78` | Mode-0 blocking trampoline: forwards `r4..r7` to `0x8C0171C0` and supplies fifth argument `0` (`blocking`). The call from `0x8C005C84` becomes `0x8C0171C0(0, 0, 0, &status, 0)`. |
+| `0x8C0171C0` | Main media/playback engine. Return value is the signed status word at engine `+0x04`. |
+| `0x8C004A5C` | Teardown: checks mode, then calls `0x8C016EE6`, which for mode 0 runs `0x8C016802(1)` and `0x8C0167EC()` to reset engine state. |
+
+Two adjacent global blocks hold the state:
+
+- Media/buffer context `M = 0x8C60337C`:
+  - `+0x00`: consumed byte offset in the input buffer.
+  - `+0x04`: valid bytes remaining in the input buffer.
+  - `+0x10`, `+0x14`, `+0x18`, `+0x1c`: mode-specific counters; `+0x14` is initialized to
+    `0x1000`.
+  - `+0x20`: input buffer pointer (ROM snapshot: `0x8C794F40`).
+  - `+0x24`: scratch buffer pointer (`0x8C796F40`).
+  - `+0x28`: decoded/output buffer pointer (`0x8C797740`).
+- Engine state `E = 0x8C6033A8` (`M + 0x2C`):
+  - `+0x00`: flags (`0x02` slot/active marker, `0x04` EOF/read-complete,
+    `0x08` drain/done, other mode bits).
+  - `+0x04`: signed result/status word.
+  - `+0x08`: engine mode (`0` for PCM playback).
+  - `+0x0c`: direction/mode (`0` = SPU playback; other values are used by
+    capture/analysis paths).
+  - `+0x10`: DSP0 command-6 parameter (`100` in snapshot/default).
+  - `+0x14`: sample-rate code.
+  - `+0x18`: codec/board profile index (`10` when initialized for mode 0).
+  - `+0x1c..+0x28`: mode/config words written by `0x8C016AF0/B20/B54`.
+  - `+0x2c/+0x2e`: signed min/max capture samples.
+  - `+0x30`: capture output handle (`-1` default).
+  - `+0xa0`, `+0xa8`: mode-specific/TTS handles.
+
+#### Initialization and hardware bring-up
+
+For mode 0, `0x8C0171C0` performs the following setup on each playback call:
+
+1. Rejects a mode mismatch (`mode != *(E+0x08)`), sets global flags at
+   `0x8C61A880` from `0x8C02DBC2()`, and clears engine/input/output counters
+   (including `M+0x08`, `M+0x10`, `M+0x18`, `M+0x1c`, `E+0x00`, `E+0x2c..2f`,
+   `0x8C6034BC+8`, `0x8C6034C8+0xc`).
+2. Calls `0x8C01B286(-1)` / `0x8C01B2CA()` (voice/TTS coexistence helper).
+3. If the path string at `0x8C603558` is non-empty, opens it with
+   `0x8C02FB04(1, path)` (handle high byte selects the storage backend), applies
+   `0x8C030084` seek when `0x8C6034BC+0` is non-zero, otherwise obtains total
+   size with `0x8C0302F4` and stores it at `E+0x20`. An empty path takes the
+   in-memory branch at `0x8C017314`: `E+0x20 = M+0x04`, `E+0x00 |= 4`, and no
+   file is opened.
+4. Starts audio routing and the SPU2 engine:
+   - `0x8C067D3A(1)` and `0x8C0170C2(1)`: install FSI clock divider from the
+     rate code and start context clocks/FSI/codec (`0x8C069450(1)`); sets
+     audio state `0x8C603374` from 1 to 2.
+   - `0x8C06B132(0)`: initialize **two** input staging slots at
+     `0x8C608E18` (mode 0 uses two; modes 4/7 use eight).
+   - `0x8C069C00(0, 0, 1, 3, 1, 100)`: DSP0 command 6 setup block at
+     `0xFE240000` (`word0=0x08000000`, `word1=0x100`, `word2=0x300`,
+     `word3=0x100`, `word4=0`, `word5=0x6400`).
+   - `0x8C06A4F4(1, param2, 2, 0, 0, 0, 0, 1, 2)`: DSP1 command 12 setup block
+     at `0xFE340000`; `param2` is `2` when `0x8C04D374()` returns 0, else `0`.
+   - `0x8C01B834(*(E+0x18))`: codec register profile (default index 10).
+   - `0x8C06A7CC(0x80000)`: DSP1 command 4.
+   - `0x8C06904E()`: unmask/route audio interrupts (clears bit 4 of
+     `0xFE2FFD1C`/`0xFE3FFD1C` and enables the audio interrupt controller
+     path). `0x8C06B9F4(1)` primes DSP1 only when `0x8C04D374()` is non-zero.
+   - `0x8C06B66C()`: enqueue one pre-zeroed `0x800`-byte staging slot as
+     initial silence.
+
+The SPU2 DSP interface is a mailbox/command-block mechanism. DSP0 uses command
+data at `0xFE240000` and control at `0xFE2FFD2C`; DSP1 uses `0xFE340000` and
+`0xFE3FFD2C`. A caller writes the command block, writes the command word
+(e.g. `0x100006` for DSP0 command 6, `0x10000c` for DSP1 command 12,
+`0x100005` for DSP0/DSP1 buffer command 5) to `control + 0x0C`, polls bit 16
+at the control base, then sets bit 16 to start. The command IDs and block
+layouts are static observations; individual DSP register semantics are not
+publicly documented in the image.
+
+#### Input refill, SPU2 staging and the synchronous pump
+
+While blocking (`param_5 == 0`), `0x8C0171C0` runs:
+
+```text
+offset = 0
+do {
+    offset = 0x8C0191D8(fd, offset, *(uint32_t *)(E + 0x20))
+    if (offset < 0) break
+    status = 0x8C019BE4(0, 0, &out_status)
+} while (status != 0)
+```
+
+- `0x8C0191D8(fd, offset, total)` calls `0x8C018E6E(fd, max_bytes)` while
+  `offset < total`. `0x8C018E6E` compacts the unconsumed part of the `M+0x20`
+  input buffer by copying from `M+0x20+M+0x00`, clears `M+0x00`, then reads up
+  to `min(max_bytes, 0x2000 - M+0x04)` bytes through `0x8C02FC62`. The caller
+  requests `0x1000` bytes per pass except for the final tail. On EOF or read
+  error `0x8C0191D8` sets `E+0x00 |= 4`, closes the handle with `0x8C030402`,
+  and returns `-1` only on error.
+- `0x8C019BE4(mode, 0, &status)` is the feed/poll/event pump:
+  - For modes 0/1/2 it takes `src = M+0x20 + M+0x00`, `len = M+0x04`. It arms
+    transfer (`local_38 = 1`) when `E+0x00 & 4` is set or `len >= 0x800`.
+  - If armed and `E+0x00 & 8 == 0`, it calls
+    `consumed = 0x8C06B398(src, len)`. `0x8C06B398` copies at most
+    `0x800` bytes into the current free staging slot (state 0 or 5), records
+    the byte count and sets the slot state to 1; returns `-1` if no free
+    slot.
+  - It subtracts `consumed` from `M+0x04` and adds it to `M+0x00`.
+  - When a slot becomes available it calls `0x8C06B71A(0)`, which submits the
+    current state-1 staging slot to DSP0 by calling
+    `0x8C06A0F2(slot_buffer, slot_length_bytes / 2)` (DSP0 command 5) and marks
+    the slot submitted. `0x8C06B71A(1)` is the DSP1 analogue and calls
+    `0x8C06AF94`.
+  - If `consumed == 0`, it sets `E+0x00 |= 8` (drain complete) and requests
+    submission of the pending slot. It also runs the factory event/remote-key
+    poll and status checks; this is why mode-0 playback can stop early on menu
+    key events.
+- The SPU2 driver ring state machine (`0x8C06858A`, `0x8C06878A`) advances the
+  staging/output indices (`0x8C608EE8` write, `0x8C608EEC` commit/read,
+  `0x8C608EF8` output), reads DSP status words at `0xFE240080`/`0xFE340080`,
+  and invokes `0x8C06B71A`/`0x8C06B884` as slots complete. The unmarked
+  handler `0x8C06BB68` calls `0x8C06858A(0/1)` and `0x8C06878A(0/1)` and is
+  referenced from the interrupt vector descriptor table at `0x8C268EB8`.
+  `0x8C06904E` enables the interrupt path; the factory pump still polls this
+  state and event queue every loop, so the API call itself is blocking/
+  synchronous rather than an asynchronous queue interface.
+- When `0x8C019BE4` sees no active slot and both audio contexts have stopped,
+  it returns 0. `0x8C0171C0` then performs cleanup: waits for `0x8C0698D4()==0`,
+  calls `0x8C069002()`, `0x8C01719E()` -> `0x8C0694C8()` to stop FSI/clock
+  contexts, calls `0x8C067D3A(0)`, closes handles, and writes final status.
+- The menu then calls `0x8C004A5C()` -> `0x8C016EE6()` -> `0x8C016802(1)` /
+  `0x8C0167EC()` to reset the shared engine state.
+
+#### Buffer tables in the SPU2 path
+
+- Input staging ring `0x8C608E18`: `N` entries of `0xC` bytes
+  `{state, byte_length, P2_buffer_pointer}`. `0x8C06B132(0)` sets
+  `N = *(uint32_t *)0x8C608EF0 = 2`, buffers at `0x8C7931C0` stride `0x800`;
+  modes 1/2/3 use `N = 8`. Current write index is `0x8C608EE8`; current
+  commit/read index is `0x8C608EEC`. `0x8C06B398` accepts states 0 or 5,
+  copies at most `0x800` bytes, and sets state 1; `0x8C06B66C` fills the slot
+  with zero bytes and sets state 1; `0x8C06B308` reports whether the current
+  commit slot is active (state not 0/5).
+- Output/capture ring `0x8C608E78`: 8 entries of `0xC` bytes, buffers
+  `0x8C7830C0` stride `0x2000` (8 KiB each), count at `0x8C608EFC = 8`,
+  current index `0x8C608EF8`. Initialized by `0x8C06B29C()` from board audio
+  init `0x8C0690D8`. `0x8C06BAA2(index, dst, bytes, &consumed, flag)` copies
+  a completed (state 4) slot out when `flag == 0`.
+- Descriptor `0x8C608ED8` (four words) is initialized by `0x8C06B132` for the
+  non-mode-0 paths; the mode-0 path uses the two-slot staging ring and
+  `0x8C06B71A`/`0x8C06A0F2` directly. `0x8C069C00` also sets
+  `0x8C608F00 = 0x2000` (output slice size) and `0x8C608F18` from the
+  `0x8C04D374()`/mode combination.
+
+### PCM sample format, channels, rates and synchronization `[STATIC]`
+
+- **Container:** headerless 16-bit linear PCM. All playback and capture buffer
+  lengths are converted to 16-bit units by `>> 1` or `<< 1`.
+- **Signedness:** signed two's-complement. Capture validation scans samples as
+  signed `short` and `0x8C019BE4` computes min/max with signed 16-bit loads.
+- **Byte order:** little-endian in the `.raw` stream. The capture writer
+  explicitly byte-swaps each 16-bit word (`0x8C0187C2`, and
+  `0x8C0187E8` = copy + swap) before returning/storing the capture buffer, and
+  the capture analysis path then reconstructs each sample as
+  `((int16_t)byte[1] << 8) | byte[0]` (low byte first). Playback mode 0 does
+  **not** swap the bytes: `0x8C019BE4` copies the input bytes through
+  `0x8C06B398` straight into the DSP staging buffer. The factory capture and
+  playback paths therefore agree on little-endian signed 16-bit samples.
+  No WAV/RIFF header is parsed; the path and rate code supply the format.
+- **Channels:** stereo, interleaved L/R. The shared FSI path is configured for
+  two-channel PCM (`A_DO_FMT = 0x20`, `A_DI_FMT = 0x20` in `0x8C06919C`, 256 fs,
+  64 bit/fs). The mode-0 stream has no channel count metadata and the factory
+  playback menu does not deinterleave; each 4-byte stereo frame is two
+  consecutive 16-bit words. The alternate mono FSI mode (`0x8C06920C(1)`) is
+  not selected by the PCM playback menu.
+- **Rate codes:** `0x8C005C84`/`0x8C016A4A` accepts codes 0..7; the menu offers
+  codes 2..7 with labels `16k`, `22k`, `24k`, `32k`, `44k`, `48k`.
+  The capture-length helper `0x8C0188F6` maps code 3 to 22050 and codes
+  4..7 to 24000/32000/44100/48000, with codes 0,1,2 falling to 16000.
+  For mode 0 the actual clock selection is `0x8C0170C2`: it reads `E+0x14` and
+  writes FCLKACR divider `0x11` (code 3), `0x0F` (4), `0x0B` (5), `0x08` (6),
+  `0x07` (7), else `0x17` (including codes 0..2).
+  In the non-mode-0 DSP1 rate path (`0x8C0171C0`), codes 0..7 also map to
+  `0x20000, 0x2C199, 0x40000, 0x58000, 0x60000, 0x80000, 0xB0666, 0xC0000`
+  for `0x8C06A888`; these correspond to about 8000, 11025, 16000, 22000,
+  24000, 32000, 44100, 48000 using the `16384/1000` scaling. Code 3 is thus
+  22050 in `0x8C0188F6` but `0x58000` (~22000) in the DSP1 rate table; the
+  menu label is `22k`. Codes 0 and 1 are not presented by the PCM test menu.
+- **Synchronization:** the public test-menu call `0x8C005C84` is blocking. It
+  hands off to `0x8C0171C0` with fifth argument `0` (blocking mode); that function alternates file
+  buffer refill with `0x8C019BE4`, polls the SPU2 ring/status and remote-key
+  events, and only returns after the final staging/output slots drain or an
+  error/stop event occurs. The DSP command blocks themselves are
+  command/status register transactions; the ring state machine is serviced by
+  the audio interrupt handler `0x8C06BB68` (vector table entry `0x8C268EB8`),
+  enabled via `0x8C06904E`.
+
+### RAM-only playback and minimal audio API `[STATIC][HYP]`
+
+The file layer is not intrinsically required by the SPU2 playback path:
+
+1. **Existing empty-path one-shot branch.** If `0x8C005C84` is called with an
+   empty path string, `0x8C0171C0` skips file open, sets
+   `E+0x20 = M+0x04` and `E+0x00 |= 4`, and then `0x8C0191D8` never calls
+   `0x8C018E6E`. If the caller preloads:
+   - `M+0x00 = 0`
+   - `M+0x04 = byte_count`
+   - `M+0x20 = application sample buffer`
+
+   after setup and before `0x8C005C84`, the mode-0 pump feeds that RAM buffer
+   through `0x8C06B398` into the existing DSP0 playback path with no filesystem
+   call. `M+0x00` advances and `M+0x04` decreases while data is consumed; the
+   pump drains and returns 0. This branch is statically implied by the factory
+   code but has not been hardware-validated, and it retains the factory
+   event/remote-key polling and blocking semantics. It is best treated as a
+   one-shot `pcm_play_ram()` primitive, not a continuous stream API.
+
+2. **Direct staging-ring streaming.** For a game or emulator that needs to
+   submit samples continuously without blocking on the factory UI pump, reuse
+   the existing SPU2 engine after the mode-0 init sequence and feed the ring
+   directly:
+   - `0x8C016A4A(rate_code)` and `0x8C0170C2(1)` (or the complete mode-0
+     bring-up sequence listed above) select the rate and start the clocks.
+   - In the game loop call `0x8C06B398(ptr, bytes)` for chunks of at most
+     `0x800` bytes. It returns the number of bytes queued (<= `0x800`) or `-1`
+     when the two-slot ring is full. Keep chunks aligned to 4-byte stereo frames
+     and pad the final partial chunk with zeros.
+   - Call `0x8C06B71A(0)` to submit the current state-1 slot to DSP0
+     (`0x8C06A0F2`, command 5). `0x8C06B308()` reports whether a committed slot
+     is still active. The SPU2 ring/interrupt state machine advances
+     `0x8C608EEC` and output buffers; `0x8C06904E()` must already have enabled
+     audio interrupts. `0x8C06B66C()` can enqueue a zeroed 0x800-byte slot for
+     underrun padding.
+   - At shutdown, stop submission, wait for `0x8C0698D4()==0`, call
+     `0x8C01719E()` / `0x8C0694C8()` to stop the FSI/audio clock path, and
+     run `0x8C004A5C()` cleanup. Do not call the mode-0 file pump's event
+     handling for background game audio if menu keys/remote events must be
+     ignored.
+
+   The two-slot `0x800` input ring holds at most 4096 bytes total, i.e. about
+   21.3 ms of 48 kHz stereo 16-bit audio (two 10.7 ms chunks). Applications
+   must refill before underrun or use the existing factory init/
+   `0x8C019BE4` pump with an application-owned ring. This direct-feed path is
+   an internal-firmware shim, not a public add-in ABI; it shares global engine,
+   SPU2, FSI and IRQ state with OS audio, so calls must be serialized and
+   validated on hardware.
+
+A minimal API surface that preserves the existing engine can therefore be:
+
+```c
+int  pcm_play_ram(int rate_code, const void *samples, size_t bytes); /* one-shot, empty-path */
+int  pcm_stream_start(int rate_code);              /* repeated mode-0 setup */
+int  pcm_stream_write(const void *samples, size_t bytes); /* <=0x800-byte chunks -> 0x8C06B398 */
+int  pcm_stream_busy(void);                        /* 0x8C06B308 / ring state */
+void pcm_stream_end(void);                         /* drain + 0x8C01719E / 0x8C004A5C */
+```
+
+`pcm_play_ram` can be implemented entirely with the existing mode-0
+setup/empty-path/teardown sequence; `pcm_stream_*` requires reproducing the
+mode-0 initialization once and driving the documented staging-ring helpers.
+Neither should be exposed by overwriting the OS's active engine state while
+system sounds/TTS or another media path is running.
 
 ## Audio call graph `[STATIC]`
 
