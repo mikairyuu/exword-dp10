@@ -5,8 +5,8 @@ CASIO EX-word XD-G4800, DATAPLUS 10 platform, firmware family **DY800**.
 
 The notes cover static architecture and observed runtime interfaces: SoC
 core and clocks, memory translation, add-in ABI, OS dispatch tables, storage,
-audio, and firmware image layout. Values are hexadecimal (`0x...`) and
-addresses are virtual unless marked physical.
+audio, graphics/LCDC/R-GPVG, and firmware image layout. Values are
+hexadecimal (`0x...`) and addresses are virtual unless marked physical.
 
 ## Version scope
 
@@ -54,7 +54,10 @@ XD-G4800.
    points, image scope limits.
 7. [`07-references.md`](07-references.md) — direct links to Dataplux,
    libdataplus, DOOM-DP9, Renesas manuals and other comparison sources.
-8. [`08-syscall-table.md`](08-syscall-table.md) — resolved 586-entry syscall
+8. [`08-graphics.md`](08-graphics.md) — syscall `0x01`, LCDC driver and
+   partial/async updates, GPVG/R-GPVG command FIFO and registers, 2DG
+   comparison, DirectFB/R-GPVG context, internal OS graphics APIs.
+9. [`09-syscall-table.md`](09-syscall-table.md) — resolved 586-entry syscall
    address index, verified named syscalls, thunk resolution, subsystem and
    reachability notes.
 

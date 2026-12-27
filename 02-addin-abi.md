@@ -110,7 +110,7 @@ nop
 - Add-in code obtains the dispatcher through `*(0x74000000)`, not a hardcoded
   address.
 - The full resolved syscall address index and verified named entries are in
-  `08-syscall-table.md`.
+  `09-syscall-table.md`.
 
 ### Verified syscalls `[HW][STATIC]`
 

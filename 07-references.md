@@ -32,6 +32,26 @@
   June 2012:
   <https://www.renesas.com/en/document/mah/sh7734-users-manual-hardware>
 
+## Graphics comparison sources `[DOC]`
+
+These are public cross-model references for `08-graphics.md`; they do not
+describe DY800-specific registers or command encodings.
+
+- **SH7724 GStreamer Multimedia Framework** (R01AN0511EU0100, Rev. 1.00,
+  Jan 2011): DirectFB user-space 2D stack, UIO 2DG driver, Linux fbdev
+  LCDC, VEU/BEU/JPU/CEU drivers:
+  <https://www.renesas.com/en/document/apn/gstreamer-multimedia-framework-sh7724>
+- **SH7734 2D Graphics Accelerator Drawing Example** (R01AN1394JJ0100,
+  Rev. 1.00, Feb 2013): public 2DG command/display-list API usage:
+  <https://www.renesas.com/ja/document/apn/905421>
+- **Writing DirectFB gfxdriver For Your Embedded System**, Takanari Hayama,
+  ELCE 2007: SH7722 gfxdriver model (`DFB_GRAPHICS_DRIVER(sh7722)`,
+  `devmem` system module, `EmitCommands()`):
+  <https://elinux.org/images/6/6c/Elce2007_directfb_gfx.pdf>
+- **Khronos OpenVG 1.1 Specification**: path filling/stroking, image
+  drawing, transforms and alpha blending semantics:
+  <https://registry.khronos.org/OpenVG/specs/openvg-1.1.pdf>
+
 ## Audio register-map comparison sources `[HYP]`
 
 These sources are used only to evaluate the AKM register-layout hypothesis in
