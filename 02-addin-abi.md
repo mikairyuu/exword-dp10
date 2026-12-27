@@ -38,12 +38,38 @@ Header fields:
   `+0x34`. The validator requires `lo <= base`, `base < hi`,
   `lo <= base + size` and `base + size < hi`. TEXT is checked against
   `[0x70000000, 0x74000000)`; DATA is checked against a literal upper limit
-  `0x77FFFFFF`.
+  `0x77FFFFFF`. Thus the validator itself admits large TEXT/DATA bases, but
+  the standard loader state observed in the image uses TEXT
+  `0x70000000..0x7001FFFF` (`0x20000` bytes), DATA
+  `0x74000000..0x74007FFF` (`0x8000` bytes), TEXT backing `0x8C9D8000`, and
+  DATA backing `0x8C9D0000` (`0x8C61F6F8..0x8C61F70C`) `[STATIC]`.
+- Loader backing buffers are fixed in the image: the D01 file buffer at
+  `0x8C9D8000` has a nominal `0x20000`-byte span but overlaps OS scratch at
+  `0x8C9E0000..`; the conservative overlap-free file limit is `0x8000` bytes,
+  and DATA backing `0x8C9D0000` is `0x8000` bytes. No public add-in call
+  relocates or enlarges either backing buffer. The TLB fault handler maps
+  TEXT pages from the file-backing pointer with offset mask `0x01FFE000`
+  and DATA pages from the DATA-backing pointer with mask `0x001FE000`;
+  addresses outside the loader-recorded `[base, end)` ranges are not mapped
+  by this path.
+- Public `elf2d01` build tooling warns when TEXT + DATA exceeds `0x20000` or
+  BSS + DATA exceeds `0x8000`; Dataplux cross-model documentation reports
+  hardware boot tests only for `.d01` images under 16 KiB and does not
+  establish larger load behavior (`07-references.md`).
 - Initialized `.data` is stored in the add-in image and copied from `_etext`
   to the DATA window by the add-in CRT0 (`__copy_data`), which also zeroes
   `.bss`; the loader does not initialize `.data` or `.bss`.
 - Add-in `sbrk` in libdataplus additionally caps the heap at `0x74008000`;
   this is a library convention, not an independently enforced OS limit.
+- Practical limit consequence: standard D01 loading gives `0x20000` bytes of
+  TEXT and `0x8000` bytes of DATA backed by the fixed buffers above. Exceeding
+  those sizes cannot be done safely by changing header bases alone: the load
+  size arguments and backing buffers remain the ones used by the launcher,
+  and no supported add-in API changes loader state, TLB mappings, or the
+  backing-buffer layout. Keeping code/data within the standard windows and
+  placing large data buffers in a separately validated P1 RAM region is the
+  only non-loader-modifying route currently identified; P1 RAM ownership is
+  unestablished (`03-memory-mmu.md`).
 - Add-in package metadata consists of `diction.htm`, `infodp3.htm` through
   `infodp15.htm`, `infogt3.htm` through `infogt15.htm`, empty `fileinfo.cji`,
   and one `<name>.d01`. `infogt*.htm` references the add-in payload with

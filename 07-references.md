@@ -7,11 +7,13 @@
 ## Related projects `[DOC]`
 
 - **Dataplux** — DATAPLUS 10 platform and board documentation, hardware-verified
-  on XD-Y6500 / XD-JTY6030 (CY761 / CY762):
+  on XD-Y6500 / XD-JTY6030 (CY761 / CY762); includes cross-model R1/R4 RAM
+  takeover/staging ranges and P1/P2 cache-alias handling:
   <https://github.com/kuroma6666/exword-dataplux>
 - **libdataplus** — DATAPLUS add-in SDK headers and libraries:
   <https://github.com/brijohn/libdataplus>
-- **DOOM-DP9** — DATAPLUS 9 reference implementation and linker/layout notes:
+- **DOOM-DP9** — DATAPLUS 9 reference implementation, linker/layout notes and
+  a 4 MiB allocated heap at `0x8D800000` on CY700:
   <https://github.com/SMB-Chan/DOOM-DP9>
 - **libexword** — host-side USB/OBEX tooling and protocol references:
   <https://github.com/brijohn/libexword>

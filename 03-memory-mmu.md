@@ -280,44 +280,161 @@ maintains these globals:
 ## RAM and runtime regions `[STATIC][HW]`
 
 - Image window: P1 `0x8C000000..0x8CFFFFFF` (16 MiB).
-- Add-in stack: observed SP `0x8D1FFF78`. The range
-  `0x8D000000..0x8D1FFFFF` appears to be a 2 MiB stack gap below a top at
-  `0x8D200000`; the top boundary is `[HYP]`.
+- Add-in stack: observed SP `0x8D1FFF78`. The current stack is in the P1
+  block below an inferred top at `0x8D200000`; the 2 MiB range
+  `0x8D000000..0x8D1FFFFF` has been treated as the stack block, but its lower
+  boundary is unmeasured. No static stack-limit constant, stack guard word,
+  or stack-bound check was found. The words at `0x8C268BBC`/`0x8C268BC0` hold
+  `0x8D1FC000`/`0x8D1FFFF8`, but no code reference to those two words was
+  located (only the adjacent `0x8C268BCC` scheduler/context table is
+  referenced), so they are not established as stack bounds `[HYP]` [HW]. Stack
+  capacity must be treated as unknown until measured; the stack's lower
+  pages are not a general buffer.
 - Add-in invocation block: `0x8C7C61B4`.
 - Dynamic/global data in the 16 MiB image occupies
   `0x8C5BE000..0x8CDAEFFF`; `0x8CDAF000..0x8CFFFFFF` is zero-filled in the
   image (the framebuffer pixels at `0x8CA00000` are the exception inside the
   preceding range).
 - The firmware `0x60000000` window calculation reaches physical `0x10000000`;
-  actual PMB mapping beyond the calculated window is not verified.
+  actual PMB mapping beyond the calculated window is not verified. P1
+  addresses `0x8E070000..0x8FFFFFFF` alias that calculated window; the
+  `0x8E000600` source used by the memory-backed block copy path
+  `0x8C02B384` lies just below it. These upper-SDRAM regions are therefore
+  not evidence of free memory.
 
 ### Large out-of-image buffers and clear routines `[STATIC]`
 
 The 16 MiB snapshot ends at `0x8CFFFFFF`; the following regions are
 referenced by firmware but are outside the dump. Boundaries marked approximate
 are inferred from literal references and are `[HYP]` where no explicit end
-constant was established.
+constant was established. Absence of a literal reference is not ownership or
+freedom.
 
-| Region | Observed role |
+| Region | Observed role / ownership evidence |
 |---|---|
+| `0x8D000000..0x8D1FFFFF` | current stack block below inferred top `0x8D200000`; no static limit found |
 | `0x8D200000..0x8D29xxxx` | TTS/forms data referenced by TTS and menu paths (approximate end) |
 | `0x8D2A0000..0x8D2A94E3` | UI/work buffer |
-| `0x8D300000`, `0x8D31C800` | page/data caches and boot/update scratch |
+| `0x8D2A94E4..0x8D2FFFFF` | no direct literal references found; unproven candidate gap |
+| `0x8D300000`, `0x8D31C800` | page/data caches and boot/update scratch used by MMC/file paths |
 | `0x8D324C00..0x8D326E80` | serial/USB transfer rings |
-| `0x8D360000..0x8D75FFFF` | shared 4 MiB work buffer |
-| `0x8DA00000..0x8DB9A720` | TTS workspace |
+| `0x8D327000..0x8D35FFFF` | no direct literal references found; unproven candidate gap |
+| `0x8D360000..0x8D75FFFF` | shared 4 MiB work buffer; detailed below |
+| `0x8D760000..0x8D9FFFFF` | no direct literal references found; unproven candidate gap |
+| `0x8DA00000..0x8DB9A720` | TTS workspace; cleared by `0x8C006A0C` |
+| `0x8DB9A721..0x8DE1FFFF` | no direct literal references found; unproven candidate gap |
+| `0x8DE20000` | boot/update scratch (extent not established) |
 | `0xD1000000` | boot0/MERAM/update scratch (`0x80000` bytes used by MERAM test) |
-| `0x8DE20000` | boot/update scratch |
+| `0x8E000000..0x8FFFFFFF` | upper SDRAM: `0x8E000600` memory-backed copy source and P0 window alias; not free |
 
 - `0x8C005D72` zeroes `0x8D360000..0x8D760000` (`0x400000` bytes) via DMAC
-  using an ILRAM descriptor at `0xE5200000`.
-- `0x8C006A0C` zeroes `0x8DA00000..0x8DB9A720` the same way.
-- `0x8C01802A` zeroes the PCM capture buffer starting at `0x8D360000`; the
-  length is read from work state at `0x8C603454` (observed `0x1FF400` bytes).
+  channel 4 using a 32-byte zero block in ILRAM at `0xE5200000`; it clears
+  `DMAOR` before and after and polls `CHCR4.TE`, with no interrupt enabled.
+- `0x8C006A0C` zeroes `0x8DA00000..0x8DB9A720` the same way; it is called from
+  TTS/voice paths around `0x8C006280`/`0x8C0063E6`.
 - `0x8C090550` snapshots and restores `0x4000` bytes of RSRAM
   (`0xFD800000..0xFD803FFF`) through `0x8C9E0000` and saves/restores
   `*0xFD803A04`; this is the INRAM/SHRAM check guard, and `0x8C9E0000`
   overlaps the nominal D01 file-buffer range.
+
+### Shared 4 MiB work buffer `0x8D360000..0x8D75FFFF` `[STATIC]`
+
+This is a static shared scratch block, not an allocated buffer: no allocator,
+free routine, lease, or ownership flag for it was found. The state words below
+track individual users but do not exclude other users.
+
+| Function / state | Access and DMA behavior |
+|---|---|
+| `0x8C018862` (called from engine reset `0x8C016802`) | initializes capture state at `0x8C603454`: `+0=0`, `+4=0x8D360000` pointer, `+8=0x1FF400` 16-bit-sample capacity |
+| `0x8C01802A` (capture start/adjust paths) | clears `2 × capacity` bytes at `0x8D360000` using DMAC channel 4 (`SAR4/DAR4/TCR4/CHCR4` at `0xFE008070..0xFE00807C`, `DMAOR=0xFE008060`), 32-byte auto-request transfers with fixed source `0xE5200000`; sets/clears `DMAOR` |
+| `0x8C0189D0`, `0x8C018A3C` | set capture pointer/count fields in `0x8C603454` from rate/duration; count is in 16-bit samples, max `0x1FF400` samples (`0x3FE800` bytes, leaving `0x1800` bytes at the end) |
+| `0x8C0180BA`, `0x8C019274` | capture/recording engine paths consume/produce samples through the pointer/count in `0x8C603454` |
+| `0x8C005D72` (caller `0x8C006606` case `0x10`, PCM record settings UI) | clears the entire 4 MiB range via DMAC channel 4 and waits `TE`; toggles global `DMAOR` |
+| `0x8C04DFF2` (via `0x8C04E106`/`0x8C04E1D2`) | uses up to four `0x52800`-byte slots (`0x14A000` bytes total) starting at `0x8D360000`, indexed by `0x8C60D21C & 3` with related words `0x8C60D214`/`0x8C60D218`; copies through DMAC channel 2 (`0x8C04DEB2`, `FE008040`/`FE008060`) and submits through `0x8C0CCD60` |
+| `0x8C07F304`, `0x8C07F548` | factory `ROM DATA OUT`/`IN` use the first `0x100000` bytes as the `0x800`-sector raw chunk buffer |
+| `0x8C06FA82`/`0x8C06FBD2`, `0x8C06FCAC` | device/board routines using the full `0x8D360000..0x8D760000` range through `0x8C06F95C`/`0x8C06F488` (DMAC channel 1/`0xFE008030`, `DMARS0=0xFE009000`); `0x8C06FBD2` is called from board init `0x8C04C41A` and `0x8C06FCAC` is referenced from the `0x8C178820` service table at `0x8C178868` |
+
+- No reference to the buffer base was found in the interrupt/event descriptor
+  tables; the identified accesses are main-context paths. The audio ISR
+  `0x8C06BB68` services the separate audio rings around `0x8C77F000..0x8C793xxx`,
+  not this 4 MiB block. DMA completion in the clear routines is polled, not
+  interrupt-driven.
+- Because the block is shared by capture (`0x8C603454` state), display/frame
+  staging (`0x8C60D214..1C`), factory raw dump/restore, and device/board paths,
+  and because the DMA clears toggle global `DMAOR`, it is not safe to treat
+  any part as application RAM while those paths can run. No OS release signal
+  for add-ins was found.
+
+### Cross-model memory starting points `[DOC]`
+
+These observations are from other EX-word generations/firmware and are not
+XD-G4800/DY800 measurements.
+
+- **Dataplux** (XD-Y6500 / CY761 and XD-JTY6030 / CY762, a different DP10
+  firmware family) uses two takeover regions:
+  - **R1**, physical `0x0D800000..0x0D87FFFF` (P1
+    `0x8D800000..0x8D87FFFF`, 512 KiB), reported all-zero at add-in start and
+    used for its stage-2/payload/bootinfo and a temporary stack. It flushes
+    stale P1 cache lines, writes through the P2 uncached alias, and does not
+    return to the OS after writing R1.
+  - **R4**, physical `0x0E500000..0x0FF7FFFF` (P1
+    `0x8E500000..0x8FF7FFFF`, ~26.5 MiB), reported writable/readable without
+    aliases in a 64-byte-stride full-range test on XD-Y6500 (CY761); its
+    gated build instead saves/tests/restores 25 points. The loader treats the
+    first R4 write as a commit point and never returns to the OS afterward.
+  - R4 lies inside the DY800 `0x60000000` window's calculated physical range
+    (`0x0E070000..0x0FFFFFFF`), so even its static availability on DY800 is
+    unestablished.
+- **DOOM-DP9** (XD-K4800 / CY700, DP9 firmware) places a static 4 MiB
+  allocator pool at `0x8D800000` (`0x8D800000..0x8D8FFFFF`) and reports it
+  as OS-unused cached SDRAM; its README also lists avoiding
+  `0x8C800000..0x8C9FFFFF` and `0x8D400000..0x8D7FFFFF`. The source comment
+  mentions a 16 MiB safe range `0x8D400000..0x8E400000` while the actual code
+  sets `pool_size` to 4 MiB at `0x8D800000`.
+- These cross-model results make `0x8D800000..0x8D87FFFF` and
+  `0x8E500000..0x8FF7FFFF` priority read-only validation targets on DY800.
+  They do not establish DY800 ownership or an OS release mechanism, and the
+  Dataplux/DOOM projects either overwrite the OS or operate on a different
+  firmware; a native add-in that returns to the OS still needs an explicit
+  exclusive-ownership argument. Cache coherence also matters for any future
+  write test: the cross-model loaders use P2 uncached writes after flushing
+  and invalidating stale P1 lines.
+
+### Candidate large zones and blockers `[STATIC][HYP]`
+
+- The only large zones with no literal references found are the gaps
+  `0x8D2A94E4..0x8D2FFFFF`, `0x8D327000..0x8D35FFFF`,
+  `0x8D760000..0x8D9FFFFF`, and `0x8DB9A721..0x8DE1FFFF`. They are
+  **unreferenced by direct literals**, not proven free: no allocator or
+  ownership flag covering them was found, runtime contents are outside the
+  16 MiB snapshot, and they may be reached by computed pointers, DMA, or
+  boot/firmware reservations.
+- Within the `0x8D760000..0x8D9FFFFF` gap, `0x8D800000..0x8D87FFFF` is the
+  cross-model R1 candidate and the start of the DOOM-DP9 4 MiB pool; within
+  upper SDRAM, `0x8E500000..0x8FF7FFFF` is the cross-model R4 candidate.
+  Both still need DY800 read-only validation and an ownership/release test
+  before any write use.
+- The TTS workspace (`0x8DA00000..0x8DB9A720`) and boot/update scratch
+  (`0x8DE20000`, `0xD1000000`) are explicitly used by firmware paths and are
+  not free while those subsystems are available. The MMC/file caches
+  (`0x8D300000`, `0x8D31C800`), serial/USB rings, UI work buffer, and the
+  shared 4 MiB block are also active/owned scratch.
+- The K heap is only a fixed small in-image pool (`0xFFC` bytes), and no
+  public syscall for general SDRAM allocation or bulk-buffer ownership was
+  identified. Distinguishing an actually available region therefore requires
+  runtime readback plus an explicit exclusivity/ownership argument before any
+  write test.
+- Read-only page survey `[HW]` on XD-G4800 (4 KiB pages, no writes):
+  `0x8D760000..0x8D9FFFFF` including R1 `0x8D800000..0x8D87FFFF` read as
+  all-zero pages; `0x8D2AA000..0x8D2FFFFF`,
+  `0x8D327000..0x8D35FFFF`, and TTS `0x8DA00000..0x8DB9AFFF` were also
+  all-zero; stack nonzero pages were confined to four pages near the top
+  (`0x8D1F9000..0x8D1FF000`). `0x8D360000..0x8D75FFFF` had 79 nonzero
+  pages (`0x8D40E000..0x8D5A0000`), `0x8DB9B000..0x8DE1FFFF` had 12
+  nonzero pages near `0x8DD20000`, `0x8DE20000..0x8DE2FFFF` was nonzero,
+  and `0x8E500000..0x8FF7FFFF` (R4 candidate) was nonzero on all 6784
+  pages, indicating occupied data rather than a free staging area. Zero
+  pages still do not establish ownership.
 
 ### Factory memory-test routines `[STATIC]`
 

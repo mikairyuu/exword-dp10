@@ -615,6 +615,84 @@ do {
   teardown. These are internal firmware functions, not a public add-in ABI;
   they share global engine, SPU2, FSI and IRQ state with OS audio.
 
+### RAM-backed playback audit and game-loop limits `[STATIC][HYP]`
+
+- **Entry sequence.** The mode-0 paths require `0x8C0048C6(0,0,0,0)` first
+  (it calls `0x8C016BC2(0)`, resetting shared media/engine state and waiting
+  for idle) and then `0x8C005C84(rate_code, path, &status)`. The latter checks
+  status bit 2 of `0x8C070C9C()`, requires engine mode 0, stores the rate
+  code via `0x8C016A4A`, stores the path string at `0x8C603558` via
+  `0x8C0168E8`, and calls the blocking trampoline `0x8C017D78` ->
+  `0x8C0171C0(..., blocking=0)`. These are internal functions, not a public
+  ABI.
+- **RAM-only branch.** With an empty path, `0x8C0171C0` skips file open/seek
+  and takes `E+0x20 = M+0x04`, `E+0x00 |= 4`; it reads source bytes from
+  `M+0x20 + M+0x00` for `M+0x04` bytes, where `M = 0x8C60337C`. A caller must
+  preload `M+0x00 = 0`, `M+0x04 = byte_count`, and `M+0x20 = buffer_pointer`
+  before the call; the engine advances `M+0x00`, decrements `M+0x04`, and
+  returns after draining. The source buffer is read-only to the engine, but
+  it must remain stable and accessible to the firmware (P0 add-in pages or a
+  verified P1 RAM region; no buffer allocation or copy ownership is provided
+  by the engine).
+- **Internal staging and buffer ownership.** Mode-0 playback copies at most
+  `0x800` bytes per call via `0x8C06B398` into two internal staging slots at
+  `0x8C7931C0` (total `0x1000` bytes, ~21.3 ms at 48 kHz stereo 16-bit);
+  `0x8C06B71A(0)` submits a slot to DSP0. The shared audio output/capture
+  rings at `0x8C608E18`/`0x8C608E78` (buffers around `0x8C7830C0` and
+  `0x8C77F000`) are separate from the `0x8D360000..0x8D75FFFF` capture work
+  buffer. The source buffer is not freed or adopted by the engine; the caller
+  owns it across the call. The reset path `0x8C016802` -> `0x8C018862` also
+  resets capture state at `0x8C603454`, so playback initialization shares and
+  mutates capture-adjacent globals even when the 4 MiB capture buffer is not
+  used.
+- **Initialization side effects.** Starting playback enables/changes FSI,
+  SPU2, codec/I2C and audio-clock paths, loads the codec profile through
+  `0x8C01B834`, programs DSP commands, enables audio interrupt routing through
+  `0x8C06904E`, and sets shared context/engine flags. No separate mode-0 PCM
+  volume control was identified: the mode-0 path selects a codec profile,
+  while the system-sound gateway `0x8C004010` controls the A44C volume block
+  and SPU contexts. Changing system volume affects shared audio state and is
+  not documented as a PCM-stream volume API; hardware verification of the
+  effective PCM volume is still absent.
+- **Teardown.** On normal blocking completion `0x8C0171C0` waits for
+  `0x8C0698D4()==0`, stops contexts/clocks through `0x8C01719E` ->
+  `0x8C0694C8`, calls `0x8C067D3A(0)`, and closes file handles if any. The
+  factory caller then invokes `0x8C004A5C` -> `0x8C016EE6` ->
+  `0x8C016802(1)` and `0x8C0167EC` to reset engine state. These are internal
+  functions; an early return, error or asynchronous event can leave shared
+  context/clock/interrupt state modified unless teardown is still run.
+- **Non-blocking / game-loop paths.** `0x8C017D88` is the same
+  `0x8C0171C0` trampoline with blocking arg `1`; it returns after initial
+  queueing and requires periodic refill/status calls. The mode-2 wrapper
+  `0x8C00585C` (gateway entry `FD800348[24]`) checks status bit 2 and engine
+  mode 2, sets `0x8C61A7F0`/related descriptor state, calls
+  `0x8C01B246`, and enters `0x8C017D88`; `FD800348[25]` (`0x8C005980`) and
+  `[26]` (`0x8C005A0C`) provide status/poll/cancel helpers. The periodic main
+  loop path is `0x8C04A694 -> 0x8C005C62 -> 0x8C01A8E4`, where
+  `0x8C01A8E4` performs refill, submission and status handling (calling
+  `0x8C0191D8`, `0x8C01BDF0`, and `0x8C005980`). Without that pump,
+  non-blocking playback stalls or underruns. No public add-in non-blocking
+  PCM API was found; a game loop using these internal paths would share
+  engine/event state with the OS UI and could be torn down by file/menu
+  transition state (`0x8C048FBE`). The mode-2 path's RAM-only behavior is not
+  established.
+- **Compatibility with application RAM.** A game source buffer placed in a
+  validated P1 RAM region can be used by the RAM-only branch if the region is
+  genuinely owned and stays readable during playback; it must not share the
+  `0x8D360000` capture block or the internal staging rings. The persistent
+  blockers are the lack of a public audio API, unverified volume behavior,
+  shared-engine side effects, and the need for periodic pumping in any
+  non-blocking design.
+- **Hardware confirmation `[HW]`.** On XD-G4800, calling the internal
+  sequence `0x8C0048C6(0,0,0,0)` -> preloaded `M` with an 8192-byte stereo
+  16 kHz signed 16-bit little-endian buffer at P0 `0x74000450` ->
+  `0x8C005C84(2, "", &status)` -> `0x8C004A5C()` returned 0 for
+  setup/play/teardown, produced an audible tone, consumed all input
+  (`M+0x00=0x2000`, `M+0x04=0`), left the source checksum unchanged, and
+  restored context flags to their idle value. The status output word
+  remained `0xFFFFFFFF`, so this path's caller-visible status behavior needs
+  clarification; it does not change the audible/consumption result.
+
 ## Audio call graph `[STATIC]`
 
 - Board init `0x8C04C41A` → audio init `0x8C0690D8`:
