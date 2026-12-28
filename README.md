@@ -70,7 +70,7 @@ XD-G4800.
 11. [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md) — R-GPVG low-level
     protocol, packet/FIFO framing, register blocks, pixel/vertex shader
     words, display-list encoding, surface descriptors, rendering paths,
-    capability audit and native-driver feasibility.
+    capability audit and direct MMIO contract.
 
 ## License
 

@@ -64,7 +64,7 @@
 
 A detailed low-level companion covering the R-GPVG packet protocol, pixel
 and vertex program words, display-list encoding, surface descriptors,
-observed rendering paths and native-driver constraints is in
+observed rendering paths and direct MMIO constraints is in
 [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md).
 
 ## Syscall `0x01` and display service call tree `[STATIC][HW]`
@@ -407,7 +407,8 @@ Main function-table entries (index/offset from `0x8C178FC8`):
 |---:|---|---|
 | `0xFE604000` | write 32-bit words | command/register FIFO push port (all packet words) |
 | `0xFE604004` | write `0` at init | GPVG control/reset-like write (exact bit semantics unknown) |
-| `0xFE604010` | read | read into driver state `+0x00` at init (capability/input status) |
+| `0xFE60400C` | write `1 << slot` | work-slot enable/flag written by the fill submitter `0x8C26FA84` (exact hardware role unresolved `[HYP]`) |
+| `0xFE604010` | read | read into driver state `+0x00` at init (observed value `0x10052821`; capability/input status) |
 | `0xFE604014` | write `0x74F` | interrupt enable/mask (`0x74F` also stored at state+0x24) |
 | `0xFE604018` | read | interrupt/status register; ISR masks with state+0x24 (`0x74F`) |
 | `0xFE60401C` | write status | interrupt/status clear; init writes value read from `0x4018` |
@@ -431,9 +432,24 @@ Main function-table entries (index/offset from `0x8C178FC8`):
     `0xFE620064=0x1FF`, `0xFE620068=0xFB`, writes mask to
     `0xFE604014`;
   - propagates remaining status bits in three groups: `status & 0x104`
-    to the callback at `state+0x14`, `status & 0x001` to the callback at
-    `state+0xC4`, and `status & 0x60A` to the callback at `state+0x0C`;
-    each callback is invoked only if its resultant value changes.
+    to the event state at `state+0x14` (`S5`, accumulated with phase bit
+    `0x20`), `status & 0x001` to the event state at `state+0x10`
+    (`S3`, whose change invokes callback state `0xC4`), and
+    `status & 0x60A` to the event state at `state+0x0C` (`S4`); each
+    group is updated only if its resultant value changes. State waits
+    (`0x8C272426`) use infinite timeout with all-bits mode for
+    `flag=0` or any-bit mode for `flag=1`; `0x8C26DDA8` waits `S5`
+    mask `0x124` any-bit, `0x8C26DC94` waits `S4` mask `0x40A`,
+    and `0x8C26DFE8` waits `S3` bit 0 all-bits. No status polling loop
+    exists outside the ISR, and state is updated only by the ISR or
+    explicit state writes.
+  - The state/event objects are created at init: three lock/handle
+    objects through `0x8C2723AE` at state `+0x04/+0x08/+0x30`, and six
+    event states through `0x8C2723E0` at `+0x18/+0x1C/+0x10/+0x0C/
+    +0x14/+0x20`. The image has `0x8C6B4718=0`, so `0x8C29B910(0)`
+    selects the fallback callback set (`+0xC4/+0xC8/+0xCC/+0xD0` =
+    `0x8C26D2A2/0x8C26D2E4/0x8C26D34A/0x8C26D38E`) instead of the
+    OS-backed callback set (`0x8C26D2DA/D330/D378/D3AC`).
 - On the public SH7724 `[DOC]`, INTEVT `0x780/0x7A0/0x7C0` are 2DG
   `TRI/INI/CEI` (IPRI[3:0]); on public SH7734 `[DOC]`, `0x760` is
   R-GPVG, `0x780` is 2DG, `0x7A0` is MMC. The DY800 firmware attaches
@@ -775,8 +791,8 @@ records start at index 1 and each next `index_start` equals the previous
 followed by each member's defined global/weak symbol names. Every member
 payload is a complete ELF32 big-endian `EM_SH` relocatable object with SH-2A
 sections (`P_RGAH`, `D_RGAH`, `B_RGAH`, `C_RGAH`, `.rela*`, `$iop`, and DWARF
-2 debug sections). A local extractor/inventory tool validates these records,
-extracts all members, and emits module/symbol/function/literal TSVs.
+2 debug sections). The member records are validated against these
+offsets, with module/symbol/function/literal tables following.
 
 | Library | File bytes | Members | Member payload sizes (ELF bytes) |
 |---|---:|---:|---|
@@ -885,13 +901,13 @@ Common headers confirmed in both SDK and DY800:
 | `0xA0000110` (0x110) | 1 | `__$set_mode` first packet; SDK ORs `0x00400000` into the mode word | DY800 `0x8C26EA40`/`0x8C26E76E`; DY800 ORs `0x80000000`; caller mode bits differ |
 | `0xA000030C` (0x30c) | 1 | not emitted literally by RGAH; format selector (`0x10`/`0x20`/`0x30`) in DY800 | DY800 `0x8C26E76E` |
 | `0xA0000638` (0x638) | variable n | not emitted by RGAH | DY800 `0x8C26E76E`; paired with `0xA0002000` variable payload |
-| `0xA0002000` (0x2000) | variable n | not emitted by RGAH | DY800 `0x8C26E76E`/`0x8C27037C`; vertex data block |
+| `0xA0002000` (0x2000) | variable n | not emitted by RGAH | DY800 `0x8C26E76E`/`0x8C27037C`; vertex or convolution-kernel data block |
 | `0xA0008000` (0x8000) | variable n | `__$set_program` sends `size` words from `shader->program.alpha` | DY800 init `0x8C26EB14` sends `0xA0008000` + one zero; later main programs are uploaded by `0x8C26EADE` (which sends `0x9000` then `0x8000`) |
 | `0xA0009000` (0x9000) | variable n | `__$set_program` sends `size` words from `shader->program.color` | DY800 init `0x8C26EB14` sends `0xA0009000` + one zero; main program upload uses `0x8C26EADE` |
 | `0xA0xx9f00` (0x9f00), `0xA0xx8f00` (0x8f00) | variable | not emitted by RGAH | DY800 auxiliary program pair via `0x8C26EAA8`: `0x9F00` for the first stream and `0x8F00` for the second |
 | `0xA0010130` (0x130) | 2 | init; payload `0,0` in RGAH | DY800 init `0x8C26EC44` (shared header; payloads are version-specific) |
-| `0xA001021c` (0x21c) | 2 | `set_src`/`set_mask` source/coordinate setup | DY800 `0x8C26E3AA` uses `0xA002021c`/`0xA002031c` (3-word payloads) |
-| `0xA0010238` (0x238) | 2 | `set_src`/`set_mask` companion packet | DY800 uses `0xA0020238`/`0xA0020338` |
+| `0xA001021c` (0x21c) | 2 | `set_src`/`set_mask` source/coordinate setup | DY800 `0x8C26E3AA` uses computed 2-word `0xA001021C` or 3-word `0xA002021C` when flag `0x40` set |
+| `0xA0010238` (0x238) | 2 | `set_src`/`set_mask` companion packet | DY800 uses 2-word `0xA0010238` or 3-word `0xA0020238` with flag `0x40` |
 | `0xA0010228`, `0xA001024c` | 2 each | `set_src` transform/rect variants | not seen as literal in DY800; replaced by wider `0xA002...` variants `[HYP]` |
 | `0xA001080c` (0x80c) | 2 | render scale/translate float packet | DY800 `0x8C26F012` |
 | `0xA0020010` (0x10) | 3 | `__$set_dst` destination format/stride setup | DY800 `0x8C26E2C0` identical header + 3 words |
@@ -944,27 +960,45 @@ are:
   `param_1[0x17]` selects `0x1B00` (fill), `0x1B01`/`0x1B02` (path/geometry
   builders `0x8C26E76E`/`0x8C26E9A8`) and `0x1B03` (image/blit using
   `0x8C26E3AA`). It emits the `A000020C`/`A0000044`/`A0000110` sequence
-  around the builder, uploads generated pixel programs, and ends with
-  `0x8C26EA40`.
+  around the builder, then `0x8C26EA40` (mode pair) followed by
+  `0x8C26EADE` (program upload).
 - Primary draw/fill submission is `0x8C270FAA`: estimate size with
   `0x8C27B37C`, build a display list with `0x8C27B400`, execute it through
   `0x8C27A98A`, then synchronize and run the per-draw `0x8C26F0B2` tail.
   `0x8C270CC4` is the secondary/split rectangle path using builder
   `0x8C27B5BC` and the same execution helper.
-- `0x8C281A56`/`0x8C281DEE` are parallel low-level list submission paths
-  using `0x8C27AD6C`/`0x8C27B1E6`; `0x8C270752`/`0x8C2709E2` are the
-  256-word LUT/mask fill builders reached from `0x8C2788BE`/`0x8C278CB2`;
-  `0x8C277D30` and `0x8C278174` are image/transform/rotation paths.
+- `0x8C281A56`/`0x8C281DEE` are low-level path fill/stroke list
+  submission paths using estimators `0x8C27ACD0`/`0x8C27B198` and
+  builders `0x8C27AD6C`/`0x8C27B1E6`; path operand streams are decoded by
+  `0x8C27A2A4` (8-bit) and `0x8C27A3C6` (16-bit); `0x8C270752`/
+  `0x8C2709E2` are the 256-word LUT/mask fill builders reached from
+  `0x8C2788BE`/`0x8C278CB2`.
+- `0x8C278174` is the transform/projective image path: it converts a
+  20-float coefficient block to five 9-word half-float blocks
+  (`0x8C27BD1E`), uploads them through `0x8C26EAA8` (`0x9F00`/`0x8F00`),
+  and runs `0x8C26FF9C` (`A0000110+0`, `0x09000000`, `0x08008000`,
+  `E352`/`E2C0`, `E3AA`, `E02C`/`E170`, `E8CE`, `DA46`, `EADE`, `EA40`).
+- `0x8C277D30` is the kernel-filtered image path: it allocates a 32-bpp
+  scratch surface (`0x8C27248A`), runs the image pass `0x8C27021C`
+  source→scratch, emits coordinate packets via `0x8C26F012`, and runs
+  the filtered pass `0x8C27037C` scratch→destination, which uploads the
+  kernel through `A0002000` and selects `0x8C27E21C` (2D kernel) or
+  `0x8C27E504` (separable kernel). Kernel constructors are
+  `0x8C27858E`/`0x8C278698`/`0x8C2787C8` using
+  `0x8C290468`/`0x8C2904E6`/`0x8C290550`; unsupported or oversized
+  cases fall back to CPU rows (`0x8C28613C`/`0x8C28A69E`/`0x8C290800`).
 - Display-list execution is the register triplet written by `0x8C27A98A`:
   `+0x2070 = list_ptr`, `+0x4020 = list_ptr & 0xE0000000`,
   `+0x2000 = 0x107 | (index << 3)`. Init allocates a `0x3080`-byte block
   and fills a template through `0x8C27A7BE`; `0x8C26D7A4` teardown only
   disables interrupts and restores software state, not a full hardware
   reset.
-- Surface descriptors carry address, stride, format and bpp plus a second
-  aligned address; sub-rectangle views advance both addresses. Full
-  packet, shader-word, display-list and capability details are in
-  `11-rgpvg-protocol.md`.
+- Surface descriptors embed two address fields at object `+0x44/+0x48`
+  (descriptor `+0x1C/+0x20`); both are populated from the same
+  memory-manager base (P3 pool `0xD1000000..0xD10A0000`, TLB identity
+  mapped 1-MiB pages with `PTE.C=0`/uncached) and both advance by the
+  same byte offset in sub-rectangle views. Full packet, shader-word,
+  display-list and capability details are in `11-rgpvg-protocol.md`.
 
 ### Shader inventory and instruction boundaries `[SDK][STATIC]`
 
@@ -1044,7 +1078,7 @@ Shader and protocol reference points:
 
 | Capability | SDK RGA/RGAH `[SDK]` | DY800 in-image R-GPVG stack `[STATIC]` |
 |---|---|---|
-| Pixel formats | `RGAH_colorFormat` 0..5: RGB565, ARGB1555, ARGB4444, ARGB8888, ARGB8888_PRE, XRGB8888; 2 bytes/pixel for 0..2, 4 for 3..5; RGA raw formats additionally CLUT8/4/1, YUV422, A8/A4/A1; source/dest address and stride align 32 bytes (`RGA_Port_typedef.h`), JPEG align 8/16; documented max 1280x1024 | R-GPVG device uses same family; DY800 `0x8C26E76E` selects format words `0x10/0x20/0x30`; exact OpenVG surface format mapping not decoded; LCDC/UI framebuffer is RGB565 528x320 |
+| Pixel formats | `RGAH_colorFormat` 0..5: RGB565, ARGB1555, ARGB4444, ARGB8888, ARGB8888_PRE, XRGB8888; 2 bytes/pixel for 0..2, 4 for 3..5; RGA raw formats additionally CLUT8/4/1, YUV422, A8/A4/A1; source/dest address and stride align 32 bytes (`RGA_Port_typedef.h`), JPEG align 8/16; documented max 1280x1024 | R-GPVG device uses same family; SDK OpenVG-format enum has `PIXEL_FORMAT_RGB565 = 3`, `ARGB8888 = 1`, `ARGB4444 = 5`, `A8 = 11`, `A4 = 14`, `A1 = 13`, `RGB888 = 15`; DY800 `0x8C26E116` normalizes low-6 format codes (`0/3→0x10`, `1/4/5→0x11`, `2→0x12`, `6→0x50`, `7→0x20`, `8→0x21`, `9→0x22`, `10/12→0x60`, other→1), `0x8C26E2C0` forwards low bits and returns `0x18` for bpp `0x10`, `0x8C26E3AA` returns base `0x1800` for selector 0 / `0x18` for selector 1 at bpp `0x10`; `0x8C26E76E` selects vertex format words `0x10/0x20/0x30`; LCDC/UI framebuffer is RGB565 528x320 |
 | Solid fill / colour | `RGAH_fillRect`, `RGAH_bitBltFixedColor`; `set_color(color,alpha)` scales 8-bit channels and separate alpha to four floats; `0xA00300F0` | `0x8C26E6E0` same packet; OpenVG fill/stroke stack present |
 | Image blit / drawImage | `RGAH_drawImage`, `RGAH_bitBlt`; transforms via matrix (`affine` and `projective`), tiling none/repeat, alpha mask (`setMask`), source CLUT/YUV via CPU conversions | OpenVG `VG_DRAW_IMAGE`/`VG_GPU_*` API names present; command builders match `set_src`/`set_mask` family with extended payloads |
 | Blending | `RGAH_blendingMode` 0..6: `SRC`, `SRC_OVER`, `SRC_IN`, `SRC_OUT`, `DST_OVER`, `DST_IN`, `DST_OUT`; alpha-aware fallback (`__$blend_mode`) when source/dest has no alpha; premultiplied formats; pshader blend modes | OpenVG compositing (`globalCompositeOperation` in RGA Canvas2D; OpenVG Porter-Duff in R-GPVG stack); exact DY800 factor encoding unresolved |

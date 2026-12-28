@@ -15,7 +15,7 @@
 This companion document expands the low-level R-GPVG interface. It
 describes packet framing, command classes, shader program words, display
 lists, surface descriptors, observed rendering paths and the constraints
-that apply to a native driver. It does not reproduce vendor binaries,
+that apply to direct MMIO access. It does not reproduce vendor binaries,
 firmware routine bodies or generated shader programs.
 
 ## 1. Transport, registers and initialization `[STATIC][SDK]`
@@ -52,6 +52,7 @@ firmware routine bodies or generated shader programs.
 |---:|---|---|
 | `0xFE604000` | write | FIFO push port (all packets and raw words) |
 | `0xFE604004` | write `0` | control/reset-like write during init |
+| `0xFE60400C` | write `1 << slot` | per-work-slot enable/flag written by the fill submitter `0x8C26FA84` before its packet group; exact hardware meaning unresolved `[HYP]` |
 | `0xFE604010` | read | capability/status value stored in driver state |
 | `0xFE604014` | write `0x74F` / `0x73F` / `0` | interrupt mask/enable; `0` written at teardown |
 | `0xFE604018` | read | interrupt status; masked by driver state `+0x24` |
@@ -207,6 +208,91 @@ pools/work buffers, and unregisters the ISR. It was not observed to
 reset the control register `+0x4004`, the `+0x4024` bits, or the shader
 program banks; a fresh init must reprogram them.
 
+### 1.5 Synchronization objects, event patterns and status flow `[STATIC][SDK]`
+
+The driver state at `0x8C6ADF48` (zeroed `0x104` bytes at init) holds
+three OS synchronization handles created through `0x8C2723AE`
+(`0x8C172318`) at `+0x04`, `+0x08` and `+0x30`, plus six event-state
+objects created through `0x8C2723E0` (`0x8C172658`). The event-state
+handles map as `+0x18=S1`, `+0x1C=S2`, `+0x10=S3`, `+0x0C=S4`,
+`+0x14=S5`, `+0x20=S6`. The underlying state slots live at
+`0x8C6AD904 + 20*index` (64 slots; each has an id, in-use flag, event
+group/bitmask and a 32-bit pattern). Initial patterns observed in the
+image are `S1=0x40`, `S2=0xF0000`, `S6=0xFFFF` and `S5=0x20`; `S3` and
+`S4` start at zero.
+
+- `0x8C272420(obj)` reads the current pattern (`obj+0x10`) directly.
+- `0x8C272404(obj,value)` / `0x8C27240A(obj,value)` set the pattern
+  (`SET=0x10`, with `CALL_INTERRUPT=0x01` for the latter);
+  `0x8C272410(obj)` clears it to zero.
+- `0x8C272426(obj,mask,flag)` waits with an infinite timeout. `flag=0`
+  waits until `(pattern & mask) == mask` (all-bits), while `flag=1`
+  waits until `(pattern & mask) != 0` (any-bit). The underlying wait
+  `0x8C1727CC` has no timeout for `-1`; error codes are discarded by
+  the wrapper. With a finite timeout the event layer uses `0xFF0A`
+  (elapsed) and `0xFF01` (OS wait failure); the DY800 wrappers never use
+  one.
+- The three OS handles are used as locks around the graphics
+  work/display-list paths (`0x8C2723D2` takes, `0x8C2723DA` releases).
+  `0x8C26DAA2`/`0x8C26DAE2` and `0x8C26DB50`/`0x8C26DB8E` lock the
+  handle at state `+0x04`; the work-buffer allocation sequence
+  `0x8C26D2E4`/`0x8C26D330`/`0x8C26D34A` uses state `+0x30` and the
+  state bitmask in `S6`.
+
+The ISR `0x8C26CE40` reads `FE604018`, masks with `state+0x24`
+(`0x74F` initially), acknowledges by writing the raw status value to
+`FE60401C`, and then distributes the masked status as follows:
+
+| Status bits | Event state | Observed handling |
+|---:|---|---|
+| `0x001` | `S3` (`+0x10`) | OR-accumulated; change invokes callback state `+0xC4` with the new value |
+| `0x104` (`0x100\|0x004`) | `S5` (`+0x14`) | OR-accumulated with bit `0x20` toggled as the phase marker; `0x8C26DDA8` waits on mask `0x124` with any-bit mode and returns the pattern |
+| `0x60A` (`0x400\|0x200\|0x008\|0x002`) | `S4` (`+0x0C`) | OR-accumulated; `0x8C26DC94` waits on mask `0x40A` with any-bit mode and tests `0x200` |
+| `0x40` | phase bit | switches mask to `0x73F`, writes `FE620064=0x7F`, `FE620068=0x1FF`, `FE604014=0x73F`; clears `S5` bit `0x20` |
+| `0x30` | phase bits | switches mask back to `0x74F`, writes `FE620064=0x1FF`, `FE620068=0xFB`, `FE604014=0x74F`; sets `S5` bit `0x20` |
+
+The symbolic hardware names of the status bits are not present in the
+DY800 image or the public SDK (`ncg_vg_isr.h` only defines interrupt
+vector numbers). The grouping above is confirmed by code; `0x001` is
+the strongest candidate for the single-bit draw/display-list completion
+event because the init and FIFO helpers wait/clear `S3` around
+operations and `0x8C26DFE8` waits on `S3` bit 0 with all-bits mode
+before clearing it. This identification remains `[HYP]`.
+
+At init the driver selects either OS-backed callbacks
+(`state+0xC4=0x8C26D2DA`, `+0xC8=0x8C26D330`, `+0xCC=0x8C26D378`,
+`+0xD0=0x8C26D3AC`, plus OS objects at `+0xBC`/`+0xC0`) when
+`0x8C29B910(0)` returns 1, or the fallback set
+(`+0xC4=0x8C26D2A2`, `+0xC8=0x8C26D2E4`, `+0xCC=0x8C26D34A`,
+`+0xD0=0x8C26D38E`). In the image the selector reads `0x8C6B4718 = 0`,
+so the fallback path is installed. The fallback callback chain stores a
+pending callback slot at state `+0xB8` and uses events/state handshakes;
+the callback is invoked from ISR context when `S3` changes.
+
+Status polling: no code in the GPU range reads `FE604018` outside
+`0x8C26CE40`. Because the waits only observe event-state patterns that
+are updated by the ISR (or by explicit state writes), reading
+`FE604018` and writing `FE60401C` without executing the ack/mask/state
+update sequence does not change the event patterns observed by
+`0x8C272426`. Whether the ISR body can be invoked manually from task
+context while the OS wait/lock services are active has not been tested
+`[HYP]`.
+
+### 1.6 Ownership and ownership boundary `[STATIC]`
+
+Global graphics-library initialization is guarded by `0x8C6B42E4`:
+`0x8C023494` initializes the `0xD1000000` pool and then calls
+`0x8C26C674`, which chains `0x8C27500C`, `0x8C26C21A`, `0x8C26D41C` and
+`0x8C276BC2`; its cleanup path `0x8C26C6BC` calls `0x8C276BE0`,
+`0x8C26D7A4`, `0x8C26C286`, `0x8C27503C` and clears the guard.
+`0x8C02365C` tears down the system subsystems and invokes
+`0x8C26C6BC` among other finalizers. No public add-in lock, borrow or
+queue API for this library was found in the image. The driver keeps its
+credit counter, work-slot ping-pong, event states, shader generator
+state and program arrays in P1 globals; concurrent direct MMIO use
+would corrupt those globals unless the firmware library is stopped or
+its global state is preserved and restored as a unit.
+
 ## 2. FIFO packet reference `[STATIC][SDK]`
 
 ### 2.1 Packet families and observed roles
@@ -218,10 +304,10 @@ count; where a variable count is used, the header base is given.
 |---|---:|---|---|
 | `A0000024` | 1 | init work/config value (`key2`) in `0x8C26EC44`; SDK init sends work-buffer stride with this opcode | `[STATIC]`; SDK init uses same packet |
 | `A0000040` | 1 | second word of mode pair (`0x8C26EA40`) | `[STATIC][SDK]` |
-| `A0000054` | 1 | init fixed value `1`; also per-draw value in `0x8C26FA84` | `[STATIC][SDK]` |
+| `A0000054` | 1 | init fixed value `1`; in `0x8C26FA84` carries the selected work-slot index (`0`/`1`) | `[STATIC][SDK]` |
 | `A0000110` | 1 | mode/flags; DY800 `0x8C26EA40` ORs `0x80000000`, SDK `__$set_mode` ORs `0x00400000`; also sent with `0` in init/path setup | `[STATIC][SDK]` |
 | `A0010130` | 2 | init words `{0, 0x03C0}` (SDK init sends `{0, 0}`) | `[STATIC][SDK]` |
-| `A0010020` | 2 | DY800 fill/state packet in `0x8C26FA84`, carrying two words from the per-slot record | `[STATIC]` |
+| `A0010020` | 2 | DY800 fill/work-slot packet in `0x8C26FA84`; payload is `{slot+0x10, slot+0x08}` from the selected `0x1C`-byte slot record (observed base pointer and size field) | `[STATIC]` |
 | `A0010028` | 2 | `{desc+0x1C, desc+0x14}` surface/state pair (`0x8C26E352`) | `[STATIC]` |
 | `A0020010` | 3 | destination/surface format: `{desc+0x1C, desc+0x14, format_word}` (`0x8C26E2C0`) | `[STATIC][SDK]` |
 | `A000020C` | 1 | payload `0`; emitted at start of `0x8C26F0B2` draw builder | `[STATIC]` |
@@ -237,8 +323,8 @@ count; where a variable count is used, the header base is given.
 | `A0010630` | 2 | vertex active-entry bitmask: for `n <= 32`, `{ (1 << (n-1)) - 1, 0 }`; for `n > 32`, `{ 0xFFFFFFFF, (1 << (n-33)) - 1 }` | `[STATIC]` |
 | `A0xx2000`, `A0xx0638` | variable `n` | vertex data upload streams in `0x8C26E76E`; header uses `(n-1)<<16`. `0x2000` sends the second word of each 8-byte entry, `0x0638` sends the first word | `[STATIC]` |
 | `A0FF2000` | 256 | table upload using base opcode `0x2000` with count 256: `0x8C270752` packs four 8-bit input arrays into 256 words `(a<<24)\|(b<<16)\|(c<<8)\|d`; `0x8C2709E2` sends 256 host 32-bit words. Likely a palette/gradient LUT, exact consumer unresolved | `[STATIC][HYP]` |
-| `A001021C`, `A0010238` | 2 each | SDK `set_src`/`set_mask` coordinate/mode packets | `[SDK]` |
-| `A002021C`, `A002031C`, `A0020238`, `A0020338` | 3 each | DY800 widened coordinate/mode packets; selector `+0x100` chooses the second source/target variant | `[STATIC]` |
+| `A001021C`, `A0010238` | 2 each | SDK `set_src`/`set_mask` coordinate packets; DY800 `0x8C26E3AA` emits the computed 2-word form when its 3-word flag (`0x40`) is clear | `[SDK][STATIC]` |
+| `A002021C`, `A0020238` | 3 each | DY800 `0x8C26E3AA` widened coordinate packets used when the `0x40` flag is set (extra transform/coordinate component) | `[STATIC]` |
 | `A0030228`, `A0030328`, `A0030244`, `A0030344` | 4 each | DY800 transform packets (two matrices/offsets) in `0x8C26E3AA` scale/rotate modes | `[STATIC]` |
 | `A0050200` | 6 | SDK final `set_src`/`set_mask` draw packet | `[SDK]` |
 | `A0060200`, `A0060300` | 7 | DY800 final draw packet; selector `param_4` adds `0x100`; fields: `{desc+0x1C, desc+0x14, desc+0x04, mode_word, ((w-1)<<16)\|(h-1), (x<<16)\|y, param_9}` | `[STATIC]` |
@@ -427,8 +513,8 @@ bytes.
 | `0x8C27DE38` | 1-4 | mode-dependent using `0x401E7000/40EE7000`, `0xC4108020`, `0xC4008000`, `0x48100000/48E00000`, `0x40100000/40E00000` | special draw/format stage |
 | `0x8C27E02C` | 15 | fixed paired sequence with `0x40100000/40E00000`, `0xC4108020`, `0xC0008000`, `0x33100000/34100000` families | used by `0x8C26FF9C` |
 | `0x8C27E170` | 3 | `0x52000000`, `0x40100000/40E00000`, `0x33100000/34100000` template | used by `0x8C26FF9C` |
-| `0x8C27E21C` | 32 | unrolled pattern with looped `0x9200...`, `0x33.../0x34...` constants and paired register updates | path/coverage program used by `0x8C27037C` |
-| `0x8C27E504` | 39 | long fixed paired program; uses `0x82000000` and many `0x33/0x34` constants | second path/coverage program used by `0x8C27037C` |
+| `0x8C27E21C` | 32 | unrolled pattern with looped `0x9200...`, `0x33.../0x34...` constants and paired register updates | 2D-kernel convolution program used by `0x8C27037C` |
+| `0x8C27E504` | 39 | long fixed paired program; uses `0x82000000` and many `0x33/0x34` constants | separable-kernel convolution program used by `0x8C27037C` |
 | `0x8C27E7EA` | 1 | `param_4` 8/4/2/other maps to `0xFF/0xAA/0x55/0` shifted left 12, ORed into both streams | 1/2/4/8-bit alpha-mask bit expansion |
 | `0x8C27E8CE` | 1-4 | conditional final pair; uses `0x65100000/65E00000`, `0x48000000`, `0xC0100000` | final blend/coverage stage; shared by draw builders |
 | `0x8C27BB80` | 9 | builds a 9-instruction converter block from four 16-bit half-float words; loads immediate into register `0x1E` and uses fixed template registers `0x1D`/`0x1E` | auxiliary colour/coordinate conversion |
@@ -436,7 +522,7 @@ bytes.
 | `0x8C27BC94` | 18 | appends two 9-instruction blocks using caller half-word values | auxiliary conversion block; used by init/F0B2 |
 | `0x8C27BCD8` | 18 | appends two 9-instruction blocks using `desc+4`/`desc+0xC` data | special vertex/format conversion path in `0x8C26E76E` |
 | `0x8C27BD1E` | 45 | appends five 9-instruction blocks using `desc+8..+0x20` fields | conversion block used by `0x8C26FF9C` |
-| `0x8C27BDD8` | variable | uses `0x8C27F466` half-float conversion for coordinates/scales, then `0x8C27BB80` blocks | transform/coordinate conversion used by `0x8C27037C` |
+| `0x8C27BDD8` | variable | uses `0x8C27F466` half-float conversion for kernel/scale parameters, then `0x8C27BB80` blocks | convolution-kernel conversion used by `0x8C27037C` |
 
 `0x8C27F466` is a float-to-half-float converter used by the auxiliary
 generators; `0x8C27F466` is the DY800 counterpart of the SDK
@@ -625,7 +711,7 @@ object `[STATIC]`:
 | `+0x34`, `+0x38` | width, height in pixels |
 | `+0x3C` | stride in bytes; must be 32-byte aligned and within signed range per edge validator |
 | `+0x40` | flags / format extension field copied into sub-views |
-| `+0x44`, `+0x48` | two parallel pixel-data addresses; both are advanced by the same byte offset when a sub-rectangle view is created (`0x8C271724`) |
+| `+0x44`, `+0x48` | two parallel pixel-data address fields; both are set to the same allocated base and advanced by the same byte offset when a sub-rectangle view is created (`0x8C271724`) |
 | `+0x4C`, `+0x50` | additional copied fields; role unresolved |
 | `+0x54` | source handle/back-reference |
 | `+0x58` | pointer to the owning bitmap/buffer object |
@@ -645,13 +731,25 @@ descriptor at object offset `+0x28`. Its fields are those used by
 | `+0x1C` | address A (sent to GPU packets as the surface/base address) |
 | `+0x20` | address B; validator requires 32-byte alignment (`& 0x1F == 0`) and CPU/software row code reads `*(object+0x48)` (which is descriptor `+0x20`) as the row base |
 
-Both address fields exist because the upper layer allocates and tracks
-the buffer through the OS memory manager; `[HYP]` one is the CPU virtual
-or cacheable alias and the other is the GPU-visible bus/uncached
-address. The static code does not label them, but it consistently
-updates them together and validates `+0x20` alignment/stride before use.
-A driver must therefore expect dual-address/alias handling and must not
-assume the two fields are interchangeable.
+The two address fields are the same words viewed from two offsets:
+view `+0x44`/`+0x48` are the embedded GPU descriptor's `+0x1C`/`+0x20`
+(object+0x28). In the only observed allocation path
+(`0x8C2710EA` → `0x8C27248A`) the backing store is obtained from
+`0x8C29FB34` (the `0x8C17207A` pool allocator in P3
+`0xD1000000..0xD10A0000`); the allocator's 20-byte record stores the
+same base address at `+0`, `+8`, `+0xC` and `+0x10`. `0x8C27248A`
+copies the `+0` and `+8` getters into descriptor `+0x1C` and `+0x20`,
+so both fields are equal at creation. The optional bottom-up adjustment
+`0x8C26C334` adds `stride * (height-1)` to both fields and negates the
+stride; sub-view creation (`0x8C271724`) copies both and adds the same
+byte offset to each. No code path was found that writes distinct CPU/GPU
+aliases into these fields; the firmware uses one address for both GPU
+packets (`+0x1C`) and CPU/software row access (`+0x20`, via the owner
+object). The P3 pool is identity-mapped by the TLB with `PTE.C=0`
+(uncached), so no cache maintenance is required for that pool. Cached
+P1/P2 surfaces need explicit writeback/invalidate handling `[HYP]`; the
+exact GPU bus interpretation of the address is still unresolved
+(section 7.4).
 
 ### 5.2 Format normalization and pixel operations
 
@@ -702,8 +800,8 @@ assume the two fields are interchangeable.
 | `0x8C26EF3C` | surface pair setup (`E352`/`E2C0`), `E3AA` draw, `EADE` programs, `EA40` mode; called by `0x8C26C12A` and `0x8C273CF6` | simple direct draw/blit/fill helper |
 | `0x8C26FED8` | surface setup, `E3AA`, `DE38` shader stage, `EADE`/`EA40`; called by `EA3A`/`EC8C` | simple transformed/masked draw helper |
 | `0x8C26FA84` | rectangle/colour/transform setup and per-draw rectangle/state packets (`A0010020`, `A001060C`, `A0000600`, `A000061C`, `A0000054`, `D8000000`, packed min/max, `0x080080A6`); called by `270CC4` and related paths | fill/rectangle execution callback |
-| `0x8C27021C` | `E2C0`/`E3AA` surface+draw packets, color/alpha byte transform, `EADE`/`EA40`; called by `0x8C277D30` | simple image/rect draw with colour key/alpha transform |
-| `0x8C27037C` | `E352`/`E2C0`, `BDD8` auxiliary transform program, inline `A0xx2000` coordinate/data upload, `E21C`+`E504` path/coverage programs, `E8CE` blend; called by `0x8C277D30` | path/image raster builder with per-vertex/data upload |
+| `0x8C27021C` | `E2C0`/`E3AA` surface+draw packets, color/alpha byte transform, `DA46`, `EADE`/`EA40`; called by `0x8C277D30` | image draw pass (source→scratch) with minimal format/clamp shader tail |
+| `0x8C27037C` | `E352`/`E2C0`, `BDD8` kernel/coefficient generator + `EAA8` upload, inline `A0xx2000` kernel data upload, `E21C` (2D kernel) or `E504` (separable kernel), `DA46`/`E8CE`, `EADE`/`EA40`; called by `0x8C277D30` | convolution-filtered image second pass |
 | `0x8C270752` | `E352`/`E2C0`, `A0FF2000` 256-word packed 4-channel table upload, shader tail `E8CE/DA46`; called by `0x8C2788BE` | gradient/ramp/LUT fill variant |
 | `0x8C2709E2` | `E352`/`E2C0`, `A0FF2000` 256-word 32-bit table upload, `E7EA` bit-depth mask expansion, `E8CE/DA46`; called by `0x8C278CB2` | precomputed LUT/mask fill variant |
 | `0x8C270CC4` | lock/buffer allocation (`B578`), alternate list builder `B5BC`, execute `A98A`, `FA84`, ping-pong; recursively splits rectangles; called by `270FAA` and itself | secondary/fallback rectangle fill path |
@@ -712,8 +810,8 @@ assume the two fields are interchangeable.
 | `0x8C271724` | validates view coordinates, creates sub-view, computes byte offset, invokes `0x8C270C48` | sub-bitmap/view creation |
 | `0x8C273CF6` | large high-level primitive dispatcher; uses software fast paths `C5E/C82`, `2747BC`, GPU helpers and transform/clip; called from `0x8C26BD6C`/`C3C0` and R-GPVG paths | high-level 2D render dispatcher |
 | `0x8C2747BC` | iterates clip/list, calls helper at `0x8C27476E`; called by `273CF6`/`271296`/`27EA3A`/`27EC8C` | scan/clip row processor |
-| `0x8C277D30` | orientation modes `0x1D00..0x1D03` (plus `0x1F00`/default), clipping, rotation/translate coordinate transforms, then calls `27021C`/`27037C` | image/bitmap draw with rotation/flip and clip |
-| `0x8C278174` | validates source/dest bitmaps (`ED74`), sets matrix/quality/scale, invokes `0x8C2752CA` and `0x8C26FF9C`; called from higher RGA/OpenVG dispatch | high-quality image/blit render |
+| `0x8C277D30` | orientation modes `0x1D00..0x1D03`, filters pixels through a separable/2D kernel; allocates a 32-bpp scratch descriptor (`0x8C27248A`), calls `0x8C27021C` source→scratch, `0x8C26F012` coordinates, then `0x8C27037C` scratch→destination with kernel upload; CPU row fallback for unsupported formats/sizes | filtered (kernel-convolution) image draw |
+| `0x8C278174` | validates source/dest bitmaps (`ED74`), converts a 20-float transform/projective coefficient block through `0x8C27BD1E` half-float blocks, invokes `0x8C26FF9C` (auxiliary `0x9F00`/`0x8F00` upload, `E352`/`E2C0`, `E3AA`, `E02C`/`E170`, `E8CE`, `DA46`, `EADE`/`EA40`); CPU row fallback otherwise | transform/projective image draw |
 | `0x8C2788BE` | validates two surfaces, builds `270752` LUT fill; called from R-GPVG paths | gradient/LUT draw between surfaces `[HYP]` |
 | `0x8C278CB2` | validates destination formats (`6`, `10`, `0xB..0xE`), mask depth `1/2/4/8`, calls `2709E2`; builds `E7EA` mask pattern | masked/alpha-table fill `[HYP]` |
 | `0x8C281A56` / `0x8C281DEE` | parallel low-level submission paths using bitmap allocation `0x8C27248A`, list builders `0x8C27AD6C` / `0x8C27B1E6`, execution kick `0x8C27A98A`, and `0x8C26FA84` synchronization | path/fill list submission with allocated buffers |
@@ -727,18 +825,54 @@ interpretations `[HYP]`.
 
 ### 5.4 Fill/blit/scale/rotate/alpha/path flow summary
 
-- **Solid fill / rectangle:** `0x8C270FAA` → list execution (`0x8C27A98A`)
-  and `0x8C26F0B2` mode `0x1B00` → colour packet `A00300F0`
-  (`0x8C26E6E0`), coordinate/rectangle raw words (`D8000000`, packed
-  min/max, `0x080080xx`), generated pixel programs (`0x8C27C...`)
-  uploaded by `0x8C26EADE`, and mode pair `0x8C26EA40`. The companion
-  `0x8C26FA84` path emits raw rectangle/state packets including
-  `A0010020`, `A001060C`, `A0000600`, `A000061C`, `A0000054`,
-  `D8000000` and `0x080080A6`.
-- **Blit / image:** `0x8C277D30` or `0x8C278174` → surface descriptor
-  setup with `E352`/`E2C0` → `0x8C26E3AA` for scale/rotate matrices and
-  final 7-word draw packet → optional `0x8C27021C`/`0x8C27037C`
-  specialized stages → shader upload/blend tail.
+- **Solid fill / rectangle:** `0x8C270FAA` acquires the state lock,
+  estimates list size (`0x8C27B37C`), allocates two display-list chunks
+  from the `0x4000` pool (`0x8C26D88E`), builds the list
+  (`0x8C27B400`), executes it through `0x8C27A98A`, builds the paired
+  pixel programs with `0x8C26F0B2` (mode `0x1B00`), checks/waits the work
+  slot with `0x8C26DC94`, and submits the work-slot fill group with
+  `0x8C26FA84`; `0x8C270CC4` is the lock/allocate/execute retry and
+  rectangle-splitting path. `0x8C26F0B2` mode `0x1B00` emits
+  `A000020C {0}`, destination surface `A0020010` via `0x8C26E2C0`,
+  optional mask `A0010028`, colour/alpha `A00300F0` via `0x8C26E6E0`,
+  mode pair `0x8C26EA40` (`A0000110`/`A0000040`) followed by pixel
+  program upload `0x8C26EADE` in the observed `0x8C26F0B2` order.
+  `0x8C26FA84` writes
+  `FE60400C = 1 << slot`, then sends `A0010020` with `{slot+0x10,
+  slot+0x08}`, `A0000054` with the slot index, raw `D8000000`, packed
+  min/max rectangle words, and raw `0x080080A6` (plus the
+  `A0000600`/`A001060C`/`A000061C` state words when its optional
+  transform state is populated).
+- **Blit / image (including RGB565):** three observed image entry
+  paths exist. `0x8C278174` handles transform/projective image draws:
+  it validates the descriptors, converts its 20-float coefficient block
+  to five 9-word half-float auxiliary blocks (`0x8C27BD1E`, uploaded
+  with `0x8C26EAA8` as `0x9F00`/`0x8F00`), emits `A0000110+0`,
+  raw `0x09000000`/`0x08008000`, destination/source setup
+  (`0x8C26E352`/`0x8C26E2C0`), `0x8C26E3AA` coordinate/draw packets,
+  image shader stages `0x8C27E02C`/`0x8C27E170` + `0x8C27E8CE` +
+  `0x8C27DA46`, then `0x8C26EADE`/`0x8C26EA40`. `0x8C277D30` handles
+  kernel-filtered image draws: it creates a 32-bpp scratch descriptor
+  with `0x8C27248A`, runs `0x8C27021C` source→scratch, emits
+  coordinate/scissor packets with `0x8C26F012`, then runs
+  `0x8C27037C` scratch→destination with kernel data uploaded through
+  `A0002000` and `0x8C27E21C` (2D kernel) or `0x8C27E504` (separable
+  kernel). The simple image pass `0x8C27021C` itself emits `A0020010`
+  via `0x8C26E2C0`, `0x8C26E3AA` coordinate/transform/draw packets,
+  `0x8C27DA46` destination-format conversion, paired program upload via
+  `0x8C26EADE`, and final pair `0x8C26EA40`
+  (`A0000110 {0x80001001}`, `A0000040 {flags}`). For an RGB565
+  destination (`pixel_format_t = 3`, bpp `0x10`), `0x8C26E116` maps the
+  low 6-bit format to `0x10`, `0x8C26E2C0` emits format word `3`
+  (stride in `A0020010`) and returns `0x18`, and `0x8C26E3AA` returns
+  surface base `0x1800` for selector 0; the simple pass's final
+  `A0000040` word is therefore `0x1818`. `0x8C26E3AA` emits (in order)
+  optional `A0030228`/`A0030244` (selector `+0x100` → `A0030328`/
+  `A0030344`) 4-word transform packets when modes 2/3 are used,
+  computed 2-word `A001021C`/`A0010238` or 3-word `A002021C`/
+  `A0020238` coordinate packets depending on the `0x40` flag, and the
+  final 7-word
+  `A0060200`/`A0060300` draw packet listed in section 2.1.
 - **Scale/rotate:** encoded by `0x8C26E3AA` mode 2/3 (`0x00AC0022` /
   `0x00AC0033` mode words) with transform packets `A0030228/0328` and
   `A0030244/0344` and the 7-word final draw packet; orientation variants
@@ -769,15 +903,17 @@ interpretations `[HYP]`.
   storage with a computed 32-byte-aligned allocation size and stores two
   address forms. The GPU can therefore render to off-screen memory
   targets described by the same packets.
-- The two-address model (`+0x44`/`+0x48` in views, GPU descriptor
-  `+0x1C`/`+0x20`) is the main cache-coherence issue. The packet builders
-  send `+0x1C`, while high-level/software paths use `+0x20` (via
-  `object+0x48`) for CPU row pointers. No explicit SH-4A cache-invalidate
-  or writeback call appears in the FIFO kick sequence itself. A native
-  driver must either allocate GPU surfaces from a region with known
-  uncached/physical mapping or perform cache maintenance at the
-  CPU/GPU boundary; the exact PMB/memory-type policy used by the
-  firmware is not proven from these routines `[HYP]`.
+- The "two-address" fields (`+0x44`/`+0x48` in views, GPU descriptor
+  `+0x1C`/`+0x20`) are not two aliases in DY800: both are written from
+  the same allocator base and advanced identically (`0x8C26C334`,
+  `0x8C271724`). The allocated pool `0xD1000000..0xD10A0000` is P3,
+  TLB identity-mapped in 1-MiB pages with `PTE.C=0` (uncached), so CPU
+  and GPU can use the same numeric address without cache maintenance.
+  No explicit SH-4A cache-invalidate, writeback or `ocbi` instruction was
+  found in the GPU code, allocator, or FIFO kick sequence. Cached P1/P2
+  memory requires explicit cache writeback/invalidate `[HYP]`; whether
+  the GPU can fetch from add-in RAM or from cached P1/P2 aliases is not
+  established `[HYP]`.
 
 ## 6. Capability audit and negative findings `[STATIC][SDK][DOC]`
 
@@ -790,6 +926,7 @@ programmability is the internal generated pixel/vertex program pair.
 | Capability | Observation | Evidence status |
 |---|---|---|
 | Path fill/stroke | Geometry builders, 64-bit vertex/path programs, stroke/fill coordinate records, coverage shaders | present `[STATIC][SDK]`; OpenVG requires it `[DOC]` |
+| Polygons / triangle-like primitives | CPU-side path builders `0x8C27AD6C`/`0x8C27B1E6` plus path shader stages `0x8C27C07E`/`0x8C27C87C`/`0x8C27C8DC`; no triangle primitive command | polygons are represented as paths, not as a native triangle primitive `[STATIC][HYP]` |
 | Image draw/blit | `0x8C26E3AA`, surface descriptors, image draw/transform builders, RGAH `bitBlt`/`drawImage` equivalents | present `[STATIC][SDK]` |
 | Affine transform | 3x3 float matrix register packets (`0x30F0/...`), `0x8C26E3AA` scale/rotate mode words | present `[STATIC][SDK]` |
 | Projective transform | RGAH `RGAH_projective` and `vshader_rect_projective`; DY800 matrix/vertex-program machinery supports 3x3 matrix writes | present at input/transform level `[SDK][STATIC]`; perspective-correct texture/depth behaviour not observed `[HYP]` |
@@ -809,117 +946,196 @@ findings mean "not exposed or referenced in the DY800 firmware and public
 RGA SDK"; they do not prove that the silicon has no hidden 3D hardware
 features.
 
-## 7. Native-driver feasibility `[STATIC][HYP]`
+### 6.1 Path and polygon protocol facts `[STATIC][HYP]`
 
-A minimal native R-GPVG driver for solid fills/rectangles would need the
-following hardware contract. This is a feasibility sketch based on the
-observed in-image driver, not an implemented or verified driver.
+- Path fill/stroke geometry is prepared on the CPU (`0x8C2797D0`,
+  `0x8C2793B4`, `0x8C2791D2`, `0x8C279B82`/`9C50`) and emitted as path
+  records (`0x5901`/`0x5902` coordinates, `0x5800` path commands,
+  64-bit vertex-program block entries). Fill submission uses
+  `0x8C281A56` with estimator `0x8C27ACD0` and builder `0x8C27AD6C`;
+  stroke submission uses `0x8C281DEE` with estimator `0x8C27B198` and
+  builder `0x8C27B1E6`. Path command operand helpers `0x8C27A2A4`
+  (8-bit stream) and `0x8C27A3C6` (16-bit stream) consume arbitrary
+  opcode bytes from the path structure and emit `0x58000000|opcode`
+  plus operand words. The composite vertex/path program is built once
+  during initialization (`0x8C279A38`/`0x8C2956CC`/`0x8C29893C`).
+- `0x8C26F0B2` modes `0x1B01`/`0x1B02` emit vertex data through
+  `0x8C26E76E` (`A0xx2000`/`A0xx0638`, `A0010630`, `A000030C`) and
+  select the fixed interpolation/format shader stages
+  (`0x8C27C87C`/`0x8C27C8DC`; image-sourced paths add
+  `0x8C27C07E`/`0x8C27C850`/`0x8C27C650`/`0x8C27C242`/`0x8C27BFF2`).
+- `0x8C27037C` is a separate filtered-image stage: it uploads kernel
+  data through `A0002000` and selects `0x8C27E21C` (2D kernel) or
+  `0x8C27E504` (separable kernel); it is called by the filtered image
+  path `0x8C277D30`, not by the path fill/stroke builders.
+- No triangle setup primitive, perspective-correct attribute
+  interpolation, texture coordinate/filter state, depth/stencil or
+  per-triangle z-test command was found. The observed primitive/model
+  evidence is limited to path records, rectangular image operations,
+  solid/gradient/LUT fills and planar masks. A three-vertex path is the
+  nearest observed geometry representation `[HYP]`.
 
-### 7.1 Minimum bring-up and ownership
+## 7. Direct MMIO protocol contract and open fields `[STATIC][HYP]`
 
-1. **Take exclusive ownership** of `0xFE600000` and the GPVG interrupt
-   sources. The firmware initializes its own stack at boot and keeps
-   global state at `0x8C6AE4E4`, `0x8C6AE580`, `0x8C6ADF10`,
-   `0x8C6AE478`, etc. Direct FIFO use while that stack is active can
-   corrupt its packet credit, work-buffer ping-pong and interrupt state.
-2. Disable the firmware handlers/masks or run after OS handoff; install
-   one ISR for events `0x780/0x7A0/0x7C0`, mask status, and clear via
-   `+0x401C`.
-3. Reset/initialize in the observed order: write `+0x4004 = 0`; read and
-   store `+0x4010`; program `+0x20064=0x1FF`, `+0x20068=0xFB`; read
-   `+0x4018` and clear it through `+0x401C`; register the ISR and set
-   mask `+0x4014=0x74F`; run `0x8C26EB14` (zero programs, raw zero and
-   synchronization helper, then the `+0x4024` bit 4/5/6 sequence); run
-   `0x8C26EC44` (generator init, auxiliary `0x9F00`/`0x8F00` upload and
-   the 12-word state sequence); build the initial template/`+0x2200=1`
-   via `0x8C27A7BE`; upload required auxiliary/main programs.
-4. Allocate work-buffer/display-list memory at least comparable to the
-   firmware's `0x3080`-byte template plus per-draw list space, with
-   32-byte alignment. Write its base to `+0x2070`, high 3 bits to
-   `+0x4020`, and execute with `+0x2000 = 0x107 | (index << 3)`.
-5. All surface/bitmap buffers need at least 32-byte alignment and a
-   stride that is 32-byte aligned and within the validated range. Provide
-   the GPU-visible address in the packet surface descriptor (`+0x1C`)
-   and a CPU-accessible alias/address (`+0x20`), with coherency handled
-   explicitly.
-6. Keep a software FIFO credit count (`0x1B7` in the initial image,
-   reset to `0x104` after an underflow wait; `0x8C26EC44` writes `0x1FF`
-   before its own direct sequence), pushing packets in `A0` header form or
-   the documented raw `0x08/0x09/0xD8` words.
+The following summarizes the hardware/software state that constrains
+direct MMIO access to `0xFE600000` and lists the fields still requiring
+hardware measurement.
 
-### 7.2 Minimum command subset for a solid rectangle
+### 7.1 Observed ownership, bring-up and state contract `[STATIC]`
 
-The observed path suggests this minimal sequence:
+- The OS brings up the graphics library during system init
+  (`0x8C023494` → `0x8C26C674` guarded by `0x8C6B42E4`) and tears it
+  down through `0x8C02365C` → `0x8C26C6BC` → `0x8C26D7A4`. No public
+  lock, borrow or queue API was found. The library keeps global state at
+  `0x8C6AE4E4` (shader generator), `0x8C6AE580` (work-list arena),
+  `0x8C6ADF10` (two work-slot records), `0x8C6ADF48` (driver/sync
+  state), `0x8C6AE478` (packet credit), etc.
+- The GPVG ISR is attached through the OS service dispatcher
+  (`0x8C172E00`) for service IDs `0x780/0x7A0/0x7C0` and detached with
+  `0x8C172EA6`; `0x8C6B42D0` holds the handler pointer and `0x8C6B42CC`
+  the attached flag. The status/event-state flow is described in
+  section 1.5.
+- Initialization order: `+0x4004 = 0`; read/store `+0x4010`; program
+  `+0x20064=0x1FF`, `+0x20068=0xFB`; read `+0x4018` and clear via
+  `+0x401C`; register the ISR and set `+0x4014=0x74F`; run `0x8C26EB14`
+  (zero programs, raw zero, synchronization helper, `+0x4024` bit
+  4/5/6 sequence); run `0x8C26EC44` (generator init, auxiliary
+  `0x9F00`/`0x8F00` upload, 12-word state sequence); allocate the
+  `0x3080`-byte template via `0x8C29FB34` and build it with
+  `0x8C27A7BE`; upload auxiliary/main programs. `0x8C26EB14` waits on
+  `S3` bit 0 and `0x8C26EC44` waits on `S5` mask `0x124`; both depend on
+  the running status/event service.
+- Work/display-list memory in the firmware is drawn from the P3 pool
+  `0xD1000000..0xD10A0000` (base 32-byte aligned, first graphics pools
+  64-byte aligned). Work slots are `0x1C`-byte records at
+  `0x8C6ADF10`/`0x8C6ADF2C`; display lists are carved from the `0x4000`
+  pool (observed arena `0xD107DB80..0xD1081B80`); execution writes the
+  base to `+0x2070`, `ptr & 0xE0000000` to `+0x4020`, and
+  `0x107 | (index << 3)` to `+0x2000`.
+- Surface descriptors require 32-byte-aligned base and stride, stride
+  in `(-0x2001,0x2001)`, `desc+0x20 & 0x1F == 0`, and normal surfaces
+  reject formats `0xC/0xD/0xE`. Both descriptor address fields
+  (`+0x1C`/`+0x20`) hold the same P3 pool address; no cached/uncached
+  alias pairing exists in the observed firmware. The P3 pool is TLB
+  identity-mapped with `PTE.C=0`, and no explicit cache maintenance
+  appears in the GPU paths. Behaviour of cached P1/P2 aliases or add-in
+  RAM as GPU targets is not established statically `[HYP]`.
+- The software FIFO credit count is `0x1B7` in the initial image,
+  refilled to `0x104` after an underflow wait; `0x8C26EC44` writes
+  `0x1FF` before its own direct sequence. The credit-refill wait uses
+  `S5` mask `0x124` and blocks without the ISR/status service.
+- Complete GPU context state includes `0x8C6ADF48..+0x104`, work-slot
+  records, pool allocator lists/counters, credit `0x8C6AE478`, shader
+  generator/streams, `+0x2200`, `+0x2070/+0x4020`, and the GPU registers
+  listed in section 7.3. No dedicated save/restore blob exists in the
+  image.
+
+### 7.2 Observed compact packet sequences for solid rectangle and RGB565 blit
+
+The sequences below are the packet subsets emitted by the observed
+`0x8C270FAA`/`0x8C27021C` paths; exact generator program content remains
+an open item.
+
+**Solid rectangle (`0x8C270FAA` → `0x8C26F0B2` mode `0x1B00` → `0x8C26FA84`)**
 
 1. Initialize state (`A0000054`, `A0000024`, `A0010130`,
    `A0000110`, raw `0x09000000`/`0x08008000`/0) and upload a valid
-   identity/zero auxiliary and main program pair (`0x9F00/0x8F00` and
-   `0x9000/0x8000` packet streams; two zero terminators per stream).
-2. Configure the destination surface with `A0020010` (address, stride,
-   normalized format word) or `A0010028` for the 8-bpp path.
-3. Send the colour/alpha floats with `A00300F0`.
-4. Send rectangle/coordinate state using `D8000000`, packed min/max,
-   `0x080080xx`, and the `A00108xx`/`A00006xx` packets as used by the
-   observed fill builder.
-5. Upload the required pixel program (or reuse a pre-uploaded program if
-   the hardware permits it) with `0x9000/0x8000`.
-6. Set mode/commit with `A0000110` (bit 31 set by `0x8C26EA40`;
-   caller mode flags pass through) and `A0000040`.
-7. For work-list operations, write `+0x2070`, `+0x4020`, `+0x2000`;
-   wait for the GPU completion/status callback.
+   identity/zero auxiliary and main program pair (`0x9F00`/`0x8F00` and
+   `0x9000`/`0x8000` packet streams; two zero terminators per stream).
+2. Send `A000020C {0}`; configure the destination surface with
+   `A0020010 {desc+0x1C, desc+0x14, normalized format word}`.
+3. Optionally send `A0010028` (mask/surface pair) when a mask exists.
+4. Send the colour/alpha floats with `A00300F0` (four floats divided by
+   255; packet order byte0, byte3, byte2, byte1).
+5. Set mode with `A0000110`/`A0000040` and upload the pixel program
+   with the paired `0x9000`/`0x8000` streams (observed order in
+   `0x8C26F0B2`: `0x8C26EA40` then `0x8C26EADE`); the observed path also
+   builds display-list/state registers through `0x8C27B400` and executes
+   them with `0x8C27A98A`.
+6. For the work-slot fill group: write `FE60400C = 1 << slot`; send
+   `A0010020 {slot+0x10, slot+0x08}`, `A0000054 {slot}`, raw
+   `D8000000`, packed min/max rectangle words, raw `0x080080A6`.
+7. Completion is signalled through status bit `0x001`/state `S3`
+   (status-bit identity `[HYP]`) and the work-slot/display-list chunk is
+   recycled.
 
-The exact minimal shader program (which generator stages are mandatory
-for a flat-colour fill) is not proven; the easiest safe path is to use
-the same sequence as `0x8C26FA84`/`0x8C270FAA` with one of the observed
-generator outputs rather than inventing a new program.
+**RGB565 image draw (`0x8C27021C` / `0x8C26E3AA`)**
 
-### 7.3 Interrupts, synchronization and state save/restore
+1. Descriptor format: SDK `PIXEL_FORMAT_RGB565 = 3` with bpp `0x10`;
+   `0x8C26E116(3)` returns normal form `0x10`; `0x8C26E2C0` keeps low
+   format bits `3`, sends `A0020010`, and returns `0x18`; `0x8C26E3AA`
+   returns `0x1800` for bpp 16 selector 0.
+2. `0x8C27021C` sends destination `A0020010`, sets the shader normal
+   form (`+0x08=0x10`, `+0x04=source normal`), then calls `0x8C26E3AA`.
+3. `0x8C26E3AA` emits, in order: optional 4-word transform packets
+   `A0030228` + `A0030244` (selector `+0x100`: `A0030328` +
+   `A0030344`), the coordinate packet pair `A001021C`/`A0010238`
+   (computed 2-word form) or `A002021C`/`A0020238` (3 words when the
+   `0x40` flag is set), and the final 7-word draw packet
+   `A0060200`/`A0060300` with payload `{desc+0x1C, desc+0x14,
+   desc+0x04, mode, ((w-1)<<16)|(h-1), (x<<16)|y, extra}`.
+4. `0x8C27DA46` appends destination-format clamp/convert shader words;
+   the paired streams are uploaded with `A0xx9000`/`A0xx8000`.
+5. Commit with `A0000110 {0x80001001}` and `A0000040 {0x1818}` for a
+   plain RGB565 selector-0 draw. Transform/projective blits use
+   `0x8C278174`/`0x8C26FF9C` with auxiliary half-float coefficients;
+   kernel-filtered draws use `0x8C277D30` with `0x8C27037C`, the
+   `A0002000` kernel upload, and the `0x8C27E21C`/`0x8C27E504` kernel
+   program pair.
 
-- The firmware ISR `0x8C26CE40` reads `+0x4018`, masks with `0x74F`,
-  clears `+0x401C`, and dispatches three status groups: `&0x104` to
-  callback state `+0x14`, `&0x001` to state `+0xC4`, and `&0x60A` to
-  state `+0x0C` (only when the masked value changes). Bit `0x40` in the
-  status switches the mask to `0x73F` and writes `+0x20064=0x7F`,
-  `+0x20068=0x1FF`; a `0x30` status change restores mask `0x74F` and
-  writes `+0x20064=0x1FF`, `+0x20068=0xFB`.
-- Individual status-bit names and the exact display-list-complete bit
-  are not decoded; a native driver should either mirror the firmware
-  callback state machine or defensively poll/clear all observed groups.
-- `0x8C26D7A4` teardown is not a hardware reset: it disables `+0x4014`,
-  unregisters the ISR and restores software configuration. A
-  suspend/resume or hot-swap driver must save/reapply the complete
-  programmable state: `+0x4004`, mask/status/clear, `+0x4024` bits,
-  `+0x20064/+0x20068`, `+0x207C/+0x20F8`, `+0x2070/+0x4020`, `+0x2200`,
-  `+0x2000` queue state, all shader program banks, and all
-  work/display-list/surface base pointers. The in-image driver contains
-  no separate GPU register context save/restore blob; it rebuilds the
-  state through init on restart.
-- If the firmware stack must remain available, do not use the GPU
-  concurrently: there is no locking/public queue between an add-in and
-  the OS's internal R-GPVG stack, and the firmware keeps its own packet
-  credit and ping-pong state in P1 globals.
+### 7.3 Status, event and completion state `[STATIC][HYP]`
 
-### 7.4 Main unresolved fields before a robust driver
+- The driver ISR `0x8C26CE40` reads `FE604018`, masks with
+  `state+0x24` (`0x74F` initially), acknowledges through `FE60401C`,
+  switches mask/phase on status `0x40` (`0x73F`, `FE620064=0x7F`,
+  `FE620068=0x1FF`) and `0x30` (`0x74F`, `FE620064=0x1FF`,
+  `FE620068=0xFB`), and accumulates status groups into event states:
+  `0x104` → `S5` (`+0x14`, with phase bit `0x20`), `0x001` → `S3`
+  (`+0x10`, callback at `+0xC4`), `0x60A` → `S4` (`+0x0C`).
+- `0x8C26DFE8` waits for `S3` bit 0 with all-bits mode and then clears
+  `S3`; `0x8C26DDA8` waits for `S5` mask `0x124` with any-bit mode and
+  returns the accumulated pattern; `0x8C26DC94` waits for `S4` mask
+  `0x40A` with any-bit mode and tests bit `0x200`. Every wait uses an
+  infinite timeout (`0xFFFFFFFF`).
+- Wait termination depends on the ISR updating the event state (or an
+  explicit state write/callback). No polling loop reads `FE604018`
+  outside the ISR, and writes to `FE60401C` alone do not change the
+  event-state patterns.
+- `0x8C26D7A4` teardown disables `FE604014`, frees the five pools and
+  work template, restores default configuration (`key1=0x110`,
+  `key2=0x100`, `0x10=0x4004`, `0x20=0x84`, `0x100=0x1400`) and
+  unregisters the ISR. It is not a hardware reset and does not restore
+  `+0x4004`, the `+0x4024` bits, or shader program banks.
+
+### 7.4 Open hardware fields `[HYP]`
 
 1. Exact semantics of `+0x2000..+0x3140` register writes, especially
    `+0x2018/+0x2024/+0x2078/+0x2088/+0x208C/+0x2090/+0x20F0/+0x2110/
    +0x211C/+0x2130`, and the `0x30F0/0x3100/0x3110/0x3120/0x3130/0x3140`
    matrix banks.
 2. Exact meaning of the high address bits written to `+0x4020` and how
-   the GPU maps the `+0x2070` pointer to physical/bus addresses.
+   the GPU maps the `+0x2070` pointer to physical/bus addresses; whether
+   GPU access outside the firmware P3 pool (cached P1/P2 aliases, add-in
+   RAM) is accepted and coherent.
 3. Meaning of `+0x3E80` (read at init, written back through the list
    with `0x60000000`), `+0x2200=1`, and the `+0x8000/+0x9000` sub-block
    reads during `+0x4024` sequencing.
-4. True CPU/GPU address alias semantics (`+0x44/+0x48` in views,
-   `+0x1C/+0x20` in GPU descriptors) and whether cache maintenance or
-   uncached PMB attributes are required.
-5. Full pixel-shader opcode/operand equations and which generator stages
-   are mandatory for each draw operation; exact vertex-program branch
-   and arithmetic semantics.
-6. Completion/status bit identities and the wait/refill protocol behind
-   `0x8C26DDA8` and the ISR callback groups.
-7. Display-list `0x14`/`0x59`/`0x58` low-bit variants and the meaning of
-   the `0x14004000`/`0x14008000` work-slot words.
-8. Hardware NDA features not exercised by the DY800 image (triangle,
-   texture filtering, depth/stencil, additional shader capabilities)
-   cannot be determined from the public SDK or this static image.
+4. Symbolic status-bit names and exact `FE60401C` clear semantics
+   (write-value vs write-one-to-clear); the `0x40`/`0x30` phase group
+   names and the `FE620064`/`FE620068` field widths.
+5. Full pixel-shader opcode/operand equations, the dual-stream
+   alpha/colour relation, and which generator stages are mandatory for
+   each draw mode; exact vertex-program branch and arithmetic semantics.
+6. Display-list `0x14`/`0x59`/`0x58` low-bit variants and the exact
+   semantics of the `0x14004000`/`0x14008000` work-slot words.
+7. Operation of `FE60400C = 1 << slot`, `FE604010` (`0x10052821`), and
+   `FE604004`; whether slot selection and completion rely on both
+   `FE60400C` and the `+0x2000` kick.
+8. Exact shader math of path fill/stroke stages, kernel convolution
+   stages (`0x8C27E21C`/`0x8C27E504`), blend equations
+   (`0x8C27CC76`/`0x8C27D162`), and whether RGBA channel order in
+   `0xA00300F0` is RGB(A) or BGR(A) (observed packet order byte0, byte3,
+   byte2, byte1).
+9. NDA R-GPVG features not exercised by the DY800 image (triangle
+   setup, texture filtering/mipmaps, depth/stencil, additional shader
+   capabilities) cannot be determined from the public SDK or this image.

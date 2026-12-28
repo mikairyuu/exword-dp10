@@ -95,7 +95,12 @@ hits are not guaranteed to operate.
       (`PTEA = 0x2D20`).
     - `0x74000000..0x77FFFFFF`: add-in DATA paging from the loader state;
       maps through `0x8C09E40A` with `r6 = 0` (`PTEA = 0x3620`).
-    - `0xD0000000..0xD0FFFFFF`: dispatches to `0x8C09E46E`.
+    - `0xD0000000..0xD10FFFFF`: dispatches to `0x8C09E46E`. This handler
+      writes a 1-MiB identity mapping (`PTEH = page`, `PTEL = page | 0x104`,
+      `PTEA = 0x3670`, `ldtlb`) and then invalidates the corresponding cache
+      block. In `PTEL = 0x104`, `V` (bit 8) and `D` (bit 2) are set while
+      `C` (bit 3) is clear, so the mapping is non-cacheable; `PTEA = 0x3670`
+      encodes `EPR = 0x36`, `ESZ = 7` (1-MiB page).
 - `0x8C09E596`: range TLB invalidator using SH-4A array addresses:
   - ITLB arrays: `0xF2000000`, `0xF3000000`
   - UTLB arrays: `0xF6000000`, `0xF7000000`
@@ -480,6 +485,41 @@ factory-test-only and destructive.
 - This is a fixed small kernel heap, not the add-in heap. The add-in
   `libdataplus` `sbrk` region ending at `0x74008000` is a linker/library
   layout, not a proven OS memory limit.
+
+### R-GPVG work/surface pool `[STATIC]`
+
+- `0x8C023494` initializes a dedicated memory-manager region with
+  `0x8C171FC0(base=0xD1000000, size=0xA0000)` before initializing the
+  graphics library (`0x8C26C674`). The pool spans
+  `0xD1000000..0xD10A0000` in P3; the TLB path above maps P3 identity,
+  1-MiB, non-cacheable pages. The pool teardown is reached from
+  `0x8C02365C` through `0x8C17200A`.
+- Runtime manager globals: `0x8C6B428C = 0xD1000000` (base),
+  `0x8C6B4290 = 0xA0000` (size), `0x8C6B4294` (free-list head) and
+  `0x8C6B4298` (allocated-list head). The list heads and allocator
+  metadata live in the P2 OS heap (`0xADD2xxxx` in the 16 MiB image), not
+  in the P3 data pool.
+- `0x8C17207A(size, alignment, unused, out)` is a top-down first-fit
+  allocator over the pool. It returns a 20-byte record through `out`:
+  - `+0x00 = base` (aligned address)
+  - `+0x04 = span including alignment padding`
+  - `+0x08 = base`
+  - `+0x0c = base`
+  - `+0x10 = base`
+  `0x8C17224A(record)` frees it. Wrappers `0x8C29FB34` / `0x8C29FB60`
+  call alloc/free; accessors `0x8C1722F6`, `0x8C1722FA`, `0x8C1722FE`
+  and `0x8C172302` return fields `+8`, `+12`, `+0`, `+16`
+  respectively. Thus the two address accessors used by bitmap
+  descriptors (`0x8C1722F6` and `0x8C1722FE`) always return the same
+  base address.
+- Pool users include the five graphics pools allocated by `0x8C26D01A`
+  (sizes `0xE000` ×2, `0x2404`, `0x54`, `0x4000`), the `0x3080`-byte
+  work/template block from `0x8C26D41C`, display-list arenas carved from
+  the `0x4000` pool, and bitmap/mask backing storage from `0x8C27248A`.
+  Allocation alignment is 32 bytes for surfaces, 64 bytes for the first
+  two pools, and 32/64 bytes for work buffers as validated by callers.
+  The allocator itself supports 1/2/4/8/16/32/64/128/256/512/1024/2048/
+  4096/8192/16384/32768-byte alignments.
 
 ### Other runtime data `[STATIC]`
 
