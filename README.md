@@ -67,6 +67,10 @@ XD-G4800.
 10. [`10-rsram-services.md`](10-rsram-services.md) — relocated `0xFD800400`
     RSRAM blob, low-power/MMCIF functions, 18 service slots, 17 P1 gateway
     tables/wrappers, priority-interface cross-reference and PMB update.
+11. [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md) — R-GPVG low-level
+    protocol, packet/FIFO framing, register blocks, pixel/vertex shader
+    words, display-list encoding, surface descriptors, rendering paths,
+    capability audit and native-driver feasibility.
 
 ## License
 
