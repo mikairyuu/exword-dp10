@@ -54,6 +54,25 @@ describe DY800-specific registers or command encodings.
   drawing, transforms and alpha blending semantics:
   <https://registry.khronos.org/OpenVG/specs/openvg-1.1.pdf>
 
+## R-GPVG SDK references `[SDK][DOC]`
+
+These public Renesas SH7268/SH7269 graphics-SDK materials are used for
+comparative static analysis of the R-GPVG low-level driver and shader/command
+structure in `08-graphics.md`; they are not DY800 firmware and are not
+hardware-verified on XD-G4800:
+
+- **SH7268/SH7269 Group Graphics Library RGA Application Note**,
+  R01AN2840JJ0212 Rev. 2.12 (2018-01-26): RGA C/C++ API, Canvas2D/H-W
+  acceleration table, initialization, RGPNCG porting layer and R-GPVG
+  interrupt integration.
+- **SH7268/SH7269 RGA SDK** (`RGA.lib`, `RGAH.lib`, `RGPNCG` sample sources
+  and headers; PublicVersion 2.10, `RGAH_VERSION 101`): published Renesas
+  vendor libraries distributed with the application note; only extracted
+  inventory facts and original analysis are reproduced here.
+- **SH7268/SH7269 RGA Test and RGA Tutorial application notes**
+  (R01AN2865JJ0212, R01AN2856JJ0101), bundled with the same SDK package:
+  usage/reference material for the RGA API.
+
 ## Audio register-map comparison sources `[HYP]`
 
 These sources are used only to evaluate the AKM register-layout hypothesis in

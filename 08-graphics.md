@@ -5,7 +5,9 @@
 > are specific to this firmware image.
 >
 > Evidence labels: `[STATIC]` = read from disassembly/data of the DY800 P1
-> image; `[HW]` = observed on XD-G4800 hardware or runtime; `[DOC]` = public
+> image; `[HW]` = observed on XD-G4800 hardware or runtime; `[SDK]` = static
+> analysis of the public Renesas SH7268/SH7269 RGA SDK (`RGA.lib`/`RGAH.lib`,
+> headers, application note), not DY800 firmware; `[DOC]` = public
 > Renesas/SH or DirectFB documentation, not a DY800 measurement;
 > `[HYP]` = inference not established as fact. On this DATAPLUS 10 firmware,
 > the image contains both an SH7724-style LCDC (at `0xFE940000`) and the
@@ -407,9 +409,9 @@ Main function-table entries (index/offset from `0x8C178FC8`):
 | `0xFE604024` | read-modify-write bits `0x10/0x20/0x40` | control register polled/set during init sequence |
 | `0xFE620064` | write `0x1FF`/`0x7F` | sub-block register (base+`0x20064`) written at init and from ISR |
 | `0xFE620068` | write `0xFB`/`0x1FF` | sub-block register (base+`0x20068`) written at init and from ISR |
-| `0xFE62007C` | write `size` | memory/command region size in `0x8C26DC94` allocation path |
-| `0xFE6200F8` | write `(size-8)>>1` | companion field written with `0xFE62007C` |
-| `0xFE6200FC` | read | status with bit `0x80000000`; low 12 bits used as allocation size |
+| `0xFE60207C` | write `size` | memory/command region size in `0x8C26DC94` allocation path (`base+0x207c`) |
+| `0xFE6020F8` | write `(size-8)>>1` | companion field written with `0xFE60207C` (`base+0x20f8`) |
+| `0xFE6020FC` | read | status with bit `0x80000000`; low 12 bits used as allocation size (`base+0x20fc`) |
 | `0xFE628000` | read | read during init via `0xFE620000+0x8000` after each `0xFE604024` control-bit update; role unresolved |
 | `0xFE629000` | read | read during init via `0xFE620000+0x9000` after each `0xFE604024` control-bit update; role unresolved |
 
@@ -744,6 +746,306 @@ wrappers to in-image implementations. Selected resolved targets:
   `0xFE940000`; direct register programming would duplicate the driver
   state machine (sides, interrupts, partial windows) and conflict with the
   running OS. It is not a public add-in API.
+
+## R-GPVG SDK comparison and low-level reference `[SDK][STATIC]`
+
+This section compares the DY800 in-image `Cepheus5 R-GPVG` firmware stack with
+the public Renesas SH7268/SH7269 RGA SDK (application note
+`R01AN2840JJ0212` Rev. 2.12, 2018-01-26; `RGA` public version 2.10,
+`RGAH_VERSION 101`). The SDK is not DY800 code and its objects are not
+loadable on the SH-4A DY800: they are SH-2A-FPU objects from an older/different
+R-GPVG software release. It is useful because `RGAH.lib` is a low-level
+R-GPVG driver with symbol/debug information, which exposes the register map,
+packet format and shader generators that are anonymous in DY800.
+
+### SDK inventory and HLIB container `[SDK]`
+
+The three SDK libraries are Renesas HLIB containers. Observed layout: magic
+`HLIB` at `0x00`, version bytes `02 01 02 00` at `0x04`, member count at
+`0x08`, string-table file offset at `0x0c`, cumulative symbol-index total at
+`0x10`, then 20-byte member records from `0x14`:
+`{index_start, index_span, ELF_offset, ELF_length, opaque_word}`. Member
+records start at index 1 and each next `index_start` equals the previous
+`index_start + index_span`. The string table is NUL-separated member names
+followed by each member's defined global/weak symbol names. Every member
+payload is a complete ELF32 big-endian `EM_SH` relocatable object with SH-2A
+sections (`P_RGAH`, `D_RGAH`, `B_RGAH`, `C_RGAH`, `.rela*`, `$iop`, and DWARF
+2 debug sections). A local extractor/inventory tool validates these records,
+extracts all members, and emits module/symbol/function/literal TSVs.
+
+| Library | File bytes | Members | Member payload sizes (ELF bytes) |
+|---|---:|---:|---|
+| `RGAH.lib` | `0x1c6d8` (116440) | 6 | `rgah_api` `0x87e8`, `rgahdrv` `0xab9c`, `rgahdrv_interrupt` `0x1be4`, `rgahdrv_platform` `0x1bd4`, `rgahdrv_pshader` `0x3658`, `rgahdrv_vshader` `0x20c4` |
+| `Release/RGA.lib` | `0x2c214` (180756) | 7 | `RGA` `0x5fab`, `RGA_CommonSrc` `0x52b3`, `RGA_Cpp` `0x8a14`, `RGA_RGAH` `0x10bdf`, `RGA_SH` `0x1c71`, `RGA_Sub_SH7269` `0x23e3`, `RGA_TestTool` `0x1d31` |
+| `Debug/RGA.lib` | `0x39eae` (237230) | 7 | same seven modules with larger debug payloads: `RGA` `0x7899`, `RGA_CommonSrc` `0x6882`, `RGA_Cpp` `0xa2c1`, `RGA_RGAH` `0x18662`, `RGA_SH` `0x2826`, `RGA_Sub_SH7269` `0x2e4b`, `RGA_TestTool` `0x21a9` |
+
+- Compiler/DWARF: Hitachi SHC `V9.04.00.001:SH2A-FPU`, source paths
+  `...\MIDDLE\RGAH\src\rgah_api.c`, `rgahdrv.c`, `rgahdrv_interrupt.c`,
+  `rgahdrv_platform.c`, `rgahdrv_pshader.c`, `rgahdrv_vshader.c`.
+- HLIB opaque words differ per library/build: RGAH `0x5a656480..0x5a656483`
+  (groups of 1), Release `0x5703658e..0x57036590`, Debug
+  `0x5a097c07..0x5a097c09`. Their exact meaning is not established; they are
+  not an ELF header field.
+- Release vs Debug: the exported function sets are essentially identical
+  (Release `RGA.lib` exports 206 global/weak symbols across the seven modules;
+  Debug exports 207, adding debug support symbols such as
+  `_GraphicsClass_debugSHS` and importing `_R_OSPL_IF_Macro_Sub`). Debug code
+  sizes are larger, but the C API names, module split, and command-level
+  structure are the same.
+- RGAH exports: 17 `RGAH_*` API functions (`initialize`, `finalize`,
+  `getVersion`, `initBmp`, `setClippingArea`, `resetClippingArea`, `fillRect`,
+  `drawImage`, `bitBlt`, `bitBltFixedColor`, `resetMatrix`, `translate`,
+  `scale`, `shear`, `rotate`, `projective`, `finish`), 11 `RGAHDrv_*`
+  low-level functions, 4 interrupt functions, 7 platform state/ISR wrappers,
+  9 pixel-shader generator/helper functions, and
+  `RGAHDrv_vshader_generate`.
+- RGA API layering: `R_GRAPHICS_*` C API (and `RGA_Cpp` Canvas2D wrapper) →
+  `RGA_RGAH` bridge (`RGAH_*`) → `RGAHDrv_*` → `RGPNCG` porting layer
+  (`NCGSYS_ReadReg/WriteReg`, state/ISR) → R-GPVG. Software paths
+  (`RGA`, `RGA_Sub_SH7269`, `RGA_SH` JCU glue) handle operations outside the
+  hardware subset.
+
+### R-GPVG register aperture reconciliation `[SDK][STATIC]`
+
+`RGAH.lib` constructs its R-GPVG base as `0xE8100000` (SH7269 address
+constant built from `movi20 #-6128` shifted left 16). DY800 uses the same
+offsets from `0xFE600000`. The offset match is direct and is the strongest
+evidence that the DY800 `0xFE600000` block is the same R-GPVG IP family.
+
+| Offset from R-GPVG base | RGAH SDK access `[SDK]` | DY800 access / match `[STATIC]` |
+|---:|---|---|
+| `+0x2000` | `RGAHDrv` display-list execute helper writes `0x107 \| (workIndex << 3)`; `workIndex` 0/1 selects the path double buffer; called from `RGAHDrv_setPath` and init | DY800 `0x8C27A7BE` writes offset `0x2000`; equivalent role `[HYP]` |
+| `+0x2018` | init writes `1` | not yet matched in R-GPVG functions |
+| `+0x201c` | init writes `1` | not yet matched |
+| `+0x2024` | init writes `42` | not yet matched |
+| `+0x2028` | init writes `42` | not yet matched |
+| `+0x2070` | init writes work-buffer base, then display-list pointer; likely list/instruction base | not yet matched in DY800 R-GPVG functions |
+| `+0x207c` | init writes `stride` | DY800 `0x8C26DC94` / `0x8C26DDC8` sub-allocation path uses `0x207c` |
+| `+0x208c` | init writes `1` | not yet matched |
+| `+0x2090` | init writes `(height << 16) \| height` | not yet matched |
+| `+0x2094` | init writes `0` | not yet matched |
+| `+0x2098`, `+0x209c` | `RGAHDrv_getBounds` reads two packed bound values and derives the output rectangle | analogous bounds read in DY800; exact call site not yet resolved |
+| `+0x20f8` | init writes `(stride - 8) >> 1` | DY800 `0x8C26DC94` / `0x8C26DDC8` use `0x20f8` |
+| `+0x20fc` | init writes `0` | DY800 `0x8C26DC94` / `0x8C26DDC8` read/write `0x20fc` (`0xFE6020FC`, not `0xFE6200FC`) |
+| `+0x2100`, `+0x2104`, `+0x2108` | init writes `0` | not yet matched |
+| `+0x2110`, `+0x2114`, `+0x2118` | init writes `0` | not yet matched |
+| `+0x211c` | init writes `vertex-program-word-count * 8` | not yet matched |
+| `+0x2130`, `+0x2134`, `+0x2138` | init writes `0` | not yet matched |
+| `+0x213c` | init writes `0x1000` | not yet matched |
+| `+0x2200` | init writes `1` | not yet matched |
+| `+0x20218` | init writes `0xffff0000` | not yet matched |
+| `+0x4000` | register FIFO write port; all packets and some raw words | DY800 FIFO write port (`0xFE604000`) |
+| `+0x4004` | init writes `0` (reset/control) | DY800 init writes `0` (`0xFE604004`) |
+| `+0x4010` | `RGAHDrv_getVersion` reads this offset; RGAH init does not read it | DY800 init reads `0xFE604010` into state |
+| `+0x4014` | interrupt mask write: `0x74f` normally, `0x73f` while bit `0x40` is active | DY800 writes `0x74f` / `0x73f` (`0xFE604014`) |
+| `+0x4018` | interrupt status read (ANDed with state mask) | DY800 reads status (`0xFE604018`) |
+| `+0x401c` | interrupt status clear write | DY800 writes status back (`0xFE60401c`) |
+| `+0x4024` | init read-modify-write clears bits 4..7 (`& 0xffffff0f`) then sets bit 4, 5, 6 in sequence | DY800 performs the same bits 4/5/6 sequence (`0xFE604024`) |
+| `+0x20064` | ISR/init writes `0x1ff` or `0x7f` | DY800 ISR writes `0x1ff` / `0x7f` (`0xFE620064`) |
+| `+0x20068` | init/ISR writes `0xff` or `0x1ff` | DY800 writes `0x1ff` / `0xfb` (`0xFE620068`); `0xff` vs `0xfb` is a version difference |
+| sub-block `0x8000`, `0x9000` (`0xFE628000`, `0xFE629000`) | not accessed by RGAH init | DY800 `0x8C26EB14` reads both after each `0x4024` bit set; confirms these are `0xFE620000 + 0x8000/0x9000` sub-block reads, still role-unknown |
+
+The DY800 allocator base is `0xFE600000` and its offsets are `0x207c`,
+`0x20f8`, `0x20fc` (so the addresses are `0xFE60207C`, `0xFE6020F8`,
+`0xFE6020FC`), matching the RGAH init writes exactly; the earlier DY800
+register table rows were corrected above. The `0xFE62007C/0xFE6200F8/
+0xFE6200FC` spellings were base-offset transcription errors. The
+`0x20064/0x20068` registers are a separate sub-block at `0xFE620064/68`.
+
+Interrupt logic is also the same design: `rgahdrv_interrupt` uses event state
+mask `0x74f`, status at `+0x4018`, clear at `+0x401c`, mask update at
+`+0x4014`; status bit `0x40` switches to mask `0x73f`, `+0x20064=0x7f`,
+`+0x20068=0x1ff`; bits `0x30` restore mask `0x74f`, `+0x20064=0x1ff`,
+`+0x20068=0xff` (DY800 `0xfb`). Remaining status groups are
+`0x104`/`0x001`/`0x60a`, matching the DY800 ISR in the previous section.
+
+### Packet protocol and opcode correspondence `[SDK][STATIC]`
+
+`__$write_reg32(opcode, count, payload)` in `rgahdrv` builds
+`0xA0000000 | ((count - 1) << 16) | (opcode & 0xffff)` and emits `count`
+words through the FIFO. A per-driver credit counter at `driver+0x18` starts at
+`0x1ff`, is decremented by `count + 1`, and is reset to `0x100` after waiting
+if insufficient. This is the same header formula and credit model as DY800
+`0x8C26E0A4` (DY800 starts at `0x1b7` and refills to `0x104` through
+`0x8C26DDA8`).
+
+Common headers confirmed in both SDK and DY800:
+
+| Header (base opcode) | Payload words | SDK source / observed role | DY800 match / difference |
+|---|---:|---|---|
+| `0xA0000024` (0x24) | 1 | init; SDK payload is the work-buffer stride (`workBufInfo+4`) | DY800 init `0x8C26EC44` |
+| `0xA0000040` (0x40) | 1 | `__$set_mode(renderingMode, endianMode)` second packet (`endianMode`) | DY800 `0x8C26EA40` |
+| `0xA0000054` (0x54) | 1 | init (`1`) and render setup tail | DY800 init `0x8C26EC44`, render `0x8C26FA84` |
+| `0xA0000110` (0x110) | 1 | `__$set_mode` first packet; SDK ORs `0x00400000` into the mode word | DY800 `0x8C26EA40`/`0x8C26E76E`; DY800 ORs `0x80000000`; caller mode bits differ |
+| `0xA000030C` (0x30c) | 1 | not emitted literally by RGAH; format selector (`0x10`/`0x20`/`0x30`) in DY800 | DY800 `0x8C26E76E` |
+| `0xA0000638` (0x638) | variable n | not emitted by RGAH | DY800 `0x8C26E76E`; paired with `0xA0002000` variable payload |
+| `0xA0002000` (0x2000) | variable n | not emitted by RGAH | DY800 `0x8C26E76E`/`0x8C27037C`; shader/vertex data block |
+| `0xA0008000` (0x8000) | variable n | `__$set_program` sends `size` words from `shader->program.alpha` | DY800 init `0x8C26EB14` sends `0xA0008000` + one zero; later program setup uses `0xA0002000`/`0xA0000638` |
+| `0xA0009000` (0x9000) | variable n | `__$set_program` sends `size` words from `shader->program.color` | DY800 init `0x8C26EB14` sends `0xA0009000` + one zero |
+| `0xA0010130` (0x130) | 2 | init; payload `0,0` in RGAH | DY800 init `0x8C26EC44` (shared header; payloads are version-specific) |
+| `0xA001021c` (0x21c) | 2 | `set_src`/`set_mask` source/coordinate setup | DY800 `0x8C26E3AA` uses `0xA002021c`/`0xA002031c` (3-word payloads) |
+| `0xA0010238` (0x238) | 2 | `set_src`/`set_mask` companion packet | DY800 uses `0xA0020238`/`0xA0020338` |
+| `0xA0010228`, `0xA001024c` | 2 each | `set_src` transform/rect variants | not seen as literal in DY800; replaced by wider `0xA002...` variants `[HYP]` |
+| `0xA001080c` (0x80c) | 2 | render scale/translate float packet | DY800 `0x8C26F012` |
+| `0xA0020010` (0x10) | 3 | `__$set_dst` destination format/stride setup | DY800 `0x8C26E2C0` identical header + 3 words |
+| `0xA002080c` (0x80c) | 3 | render second coordinate/float packet | not seen as literal in DY800 |
+| `0xA00300f0` (0xf0) | 4 (floats) | `__$set_color`/`__$set_alpha`; `set_color(color,alpha)` scales bytes and alpha to four floats | DY800 `0x8C26E6E0` identical header + 4 floats |
+| `0xA0050200` (0x200) | 6 | `set_src`/`set_mask` final draw/blit packet | DY800 `0x8C26E3AA` uses `0xA0060200` or `0xA0060300` (7 payloads; selector bit 8 plus extra caller word) |
+| `0xA0010604`, `0xA0010614`, `0xA0000620`, `0xA0010630`, `0xA0010638`, `0xA0010818`, `0xA0000600`, `0xA000061c`, `0xA0010638` | 1-2 | not emitted by RGAH | DY800-only path/geometry/shader setup packets (`0x8C26E904`, `0x8C26E9A8`, `0x8C26E76E`, `0x8C26FA84`, `0x8C26F0B2`) |
+| `0xA0ff2000` | variable | not emitted by RGAH | DY800 `0x8C270752`/`0x8C2709E2`; role unresolved |
+
+Raw FIFO words (not preceded by an `A0` header) also match:
+
+- `0xD8000000` and `0x080080xx`: RGAH `RGAHDrv_render` operation 0 emits
+  `0xD8000000`, packed min/max coordinates, and raw `0x08008002`; DY800
+  `0x8C26EE5E` emits `0xD8000000`, coordinates, and raw `0x08008022`; DY800
+  `0x8C26F012` emits `0x08008026`; RGAH render also uses `0x08008006` and
+  `0x08008086`, and DY800 uses `0x080080a6` (`0x8C26FA84`). These are
+  standalone one-word commands with an unresolved bitfield; they are not
+  `A0` packet headers.
+- `0x09000000` and `0x08008000` appear in DY800 init/program setup
+  (`0x8C26EC44`, `0x8C26E76E`, `0x8C26F0B2`, `0x8C26FF9C`, `0x8C27037C`);
+  RGAH uses the corresponding `A0009000`/`A0008000` packet form. Exact
+  revision mapping is unresolved `[HYP]`.
+
+### DY800 ↔ SDK function correspondences `[STATIC][SDK]`
+
+| DY800 function | SDK anchor / shared evidence | Interpretation |
+|---|---|---|
+| `0x8C26CE40` GPVG ISR | `rgahdrv_interrupt` `__$ir_isr` | Same state mask, status/clear/mask sequence and `0x20064/0x20068` handling; only `0xff` vs `0xfb` at `0x20068` differs |
+| `0x8C26E0A4` packet emitter | `__$write_reg32` | Same `0xA0000000 \| ((n-1)<<16) \| opcode` framing; different FIFO credit values |
+| `0x8C26E6E0` colour packet | `__$set_color` / `__$set_alpha` | Shared `0xA00300F0` + 4 floats |
+| `0x8C26E2C0` destination packet | `__$set_dst` | Shared `0xA0020010` + 3 words |
+| `0x8C26E3AA` blit/draw builder | `__$set_src` / `__$set_mask` | Shared opcode family (`0x21c/0x238/0x228`); DY800 widens payloads and adds selector/extra word |
+| `0x8C26EA40` mode setter | `__$set_mode` | Shared `0xA0000110`/`0xA0000040` pair; OR flags differ (bit 22 vs bit 31) |
+| `0x8C26EB14` init sub-sequence | RGAH init `0xA0009000`/`0xA0008000` + `0x4024` bit loops | Sends zero programs, clears FIFO, sets `0x4024` bits 4/5/6; DY800 additionally reads sub-block `0xFE629000`/`0xFE628000` |
+| `0x8C26EC44` init command sequence | `RGAHDrv_initialize` packet sequence | Shared `0xA0000054`, `0xA0000024`, `0xA0010130`, `0xA0000110` plus `0x08008000`/`0x09000000` style words |
+| `0x8C26DC94`, `0x8C26DDC8` frame/work allocation | RGAH init writes `+0x207c/+0x20f8/+0x20fc` | Shared sub-block register offsets; strongly supports same R-GPVG register model |
+| `0x8C27C07E` pixel-shader generator | `RGAHDrv_pshader_interpolate` | Exact constant set: `0x61100000`, `0x61e00000`, `0x65100000`, `0x65e00000`, `0x401aa1a0`, `0x40eaa1a0`, `0x401ff1a0`, `0x40eff1a0`; dual output arrays match RGAH `alpha_inst`/`color_inst` |
+| `0x8C27C036`, `0x8C27C242`, `0x8C27C650`, `0x8C27C850`, `0x8C27C87C`, `0x8C27C8DC`, `0x8C27C998`, `0x8C27CAD0`, `0x8C27CC76` | RGAH pixel-shader generator family (`copy`/`multiply`/`blend`/`antialiase`/`premultiply`/`trap`) | Shared 32-bit instruction constants `0x6110xxxx`/`0x61e0xxxx`/`0x6510xxxx`/`0x65e0xxxx` and `0x6210xxxx`; RGAH additionally uses `0x4800xxxx`/`0x4810xxxx`/`0x48e0xxxx`; DY800 has more generator variants (OpenVG paths/strokes) |
+| `0x8C279AC2`..`0x8C27B7C6` display-list builders | `RGAHDrv_setPath` / init display-list sequence | Shared `0x19002078`, `0x19002088`, `0x190020fc`, `0x19002024`, `0x1900208c`, `0x1900211c`, `0x59010000`, `0x59020000`, `0x14000001`; DY800 has extended `0x1901...`/`0x1902...` forms |
+| `0x8C295A92` vertex-clear generator | `RGAHDrv_vshader_clear` | Shared `0x170f0000`, `0x89035bfc`, `0x89035aa8` sequence in the RGL area of the image |
+| `0x8C26E76E`, `0x8C26F0B2` | `__$set_program` + pixel/vertex shader dispatch | DY800 program upload/dispatch uses newer opcodes and variable-length payloads; high-level semantics partly `[HYP]` |
+
+### Shader inventory and instruction boundaries `[SDK][STATIC]`
+
+Two distinct generated-program families are present:
+
+1. **Pixel shader: two 64-entry x 32-bit instruction streams.**
+   `rgahdrv_pshader` reserves `alpha_inst[64]` and `color_inst[64]` (256 bytes
+   each, 512 bytes total) and generates the same indexed operation into both
+   streams with different format/alpha/color operands. The public generator
+   functions (with entry sizes) are:
+
+   | Function | Entry | Size | Observed role / anchors |
+   |---|---:|---:|---|
+   | `RGAHDrv_pshader_init` | `0x00` | `0x18` | binds `program.alpha`/`program.color`; computes `offset` = `pshader_f16(0x3b008080 ≈ 1/510)` = half-float `0x1804` |
+   | `RGAHDrv_pshader_copy` | `0x18` | `0x21a` | format-dependent copy/pixel-conversion instruction sequences; constants `0x6110xxxx/0x61e0xxxx/0x4800xxxx/0x4810xxxx/0x48e0xxxx/0x6210xxxx` |
+   | `RGAHDrv_pshader_interpolate` | `0x232` | `0x194` | 4-word blocks; format 1 uses `0x6110/0x61e0`, format 2 uses `0x6510/0x65e0`; mode words `0x401aa1a0/0x40eaa1a0/0x401ff1a0/0x40eff1a0` |
+   | `RGAHDrv_pshader_multiply` | `0x3c6` | `0x82` | format-1/2 multiply/blend instruction pair; `0xc00001c0/0x611001c0/0x61e001c0` |
+   | `RGAHDrv_pshader_blend` | `0x448` | `0x27c` | modes 0..5; calls `pshader_premultiply`; uses `0xc0008820/0xc0008000` and mode-dependent instruction streams |
+   | `RGAHDrv_pshader_antialiase` | `0x6c4` | `0x6c` | writes `0xc0a08820` block; antialias edge/coverage operation |
+   | `RGAHDrv_pshader_trap` | `0x730` | `0x20` | writes `0` into both streams at `index` and `index+1` (terminator/trap) |
+   | `pshader_f16` | `0x750` | `0x60` | IEEE float → 16-bit half-float conversion (helper) |
+   | `pshader_premultiply` | `0x7b0` | `0xd6` | premultiplied-alpha formats 1/2; uses `0x6110xxxx/0x61e0xxxx/0x6510xxxx/0x65e0xxxx` |
+
+   Instruction word boundaries are fixed 32-bit words; generators return the
+   next index, and `set_program` uploads `size` words from each stream. The
+   exact bitfields of these 32-bit words are not yet decoded (see questions).
+
+2. **Vertex/path display-list: 8-byte entries (two 32-bit words) and 32-bit
+   display-list command words.**
+   `RGAHDrv_vshader_generate(dl, pc)` writes 8-byte entries at `dl` and stores
+   the base entry count at `*pc`. It chains:
+
+   | Function | Entry | Size | Entries / anchors |
+   |---|---:|---:|---|
+   | `RGAHDrv_vshader_generate` | `0x000` | `0x96` | calls init → clear → rect_affine → rect_projective, then appends a 5-entry dispatch/terminator table referencing the generated section entry indices |
+   | `vshader_init` | `0x0dc` | `0x5e` | 5 entries; `0xc0000000` with `0x410d97ff/0x410d9bff/0x410d9fff/0x410da3ff`, then `[0, 0x17000000]` |
+   | `vshader_clear` | `0x13a` | `0x54` | 4 entries; `[0x170f0000, 0x89035bfc]`, `[0x170f0000, 0x89035aa8]`, `[0xc0000000, 0x410d5bff]`, `[0, 0x17000000]` |
+   | `vshader_rect_affine` | `0x18e` | `0x212` | affine transform/rectangle program; uses `vshader_f24` for coefficients and literals `0x41039780/0x41079bfc/0x410b9aa8/...` |
+   | `vshader_rect_projective` | `0x3a0` | `0x288` | projective transform/rectangle program; 3x3 coefficients at float constants 17.0 (`0x41880000`) / 18.0 (`0x41900000`) |
+   | `vshader_f24` | `0x096` | `0x46` | float → packed 24-bit(?) conversion helper; exact format unresolved |
+
+   In addition, `RGAHDrv_initialize` and `RGAHDrv_setPath` write **32-bit
+   display-list command words** into the display-list work buffer:
+   `0x14000001`, `0x19002078`, `0x19002088`, `0x190020fc`, `0x1904208c`,
+   `0x19023110`, `0x19023130`, `0x59010000/1`, `0x59020002/3`, plus inline
+   float matrix/coordinate payloads at fixed offsets and a `0x01000000`
+   terminator. `__$exe_display_list(workIndex)` then writes
+   `0x107 | (workIndex << 3)` to `+0x2000`. These words overlap the DY800
+   `0x8C279ac2..0x8C27b7c6` builders, but DY800 also emits `0x19012090/98`,
+   `0x19022110`, `0x19023140`, `0x19032088`, `0x190520f8` variants.
+
+Shader RE entry points (prioritized):
+
+1. `0x8C27C07E` — exact constant match to
+   `RGAHDrv_pshader_interpolate`; best first target for the 32-bit pixel
+   shader word bitfields.
+2. `0x8C27C242`, `0x8C27C036`, `0x8C27C650`, `0x8C27C850`, `0x8C27C87C`,
+   `0x8C27C8DC`, `0x8C27C998`, `0x8C27CAD0`, `0x8C27CC76`, `0x8C27D162` —
+   pixel-shader generator family; map each to an SDK generator and recover
+   instruction fields.
+3. `0x8C295A92` — vertex-clear sequence matching `vshader_clear`; inspect
+   surrounding `0x8C295xxx`/`0x8C298xxx` functions for the full vertex
+   shader generator and vertex-format dispatch.
+4. `0x8C279AC2`..`0x8C27B7C6` — display-list builders (`0x1900/0x1901/0x5901`
+   command words); map opcodes to path/stroke/fill operations and inline data
+   layout.
+5. `0x8C26E76E` / `0x8C26F0B2` / `0x8C26EC44` — program upload and
+   per-draw dispatch; connect the generated arrays to the R-GPVG packet
+   stream and resolve `A0002000`/`A0000638` vs `A0008000`/`A0009000`.
+
+### Capability matrix (SDK RGA/RGAH vs DY800) `[SDK][STATIC][DOC]`
+
+| Capability | SDK RGA/RGAH `[SDK]` | DY800 in-image R-GPVG stack `[STATIC]` |
+|---|---|---|
+| Pixel formats | `RGAH_colorFormat` 0..5: RGB565, ARGB1555, ARGB4444, ARGB8888, ARGB8888_PRE, XRGB8888; 2 bytes/pixel for 0..2, 4 for 3..5; RGA raw formats additionally CLUT8/4/1, YUV422, A8/A4/A1; source/dest address and stride align 32 bytes (`RGA_Port_typedef.h`), JPEG align 8/16; documented max 1280x1024 | R-GPVG device uses same family; DY800 `0x8C26E76E` selects format words `0x10/0x20/0x30`; exact OpenVG surface format mapping not decoded; LCDC/UI framebuffer is RGB565 528x320 |
+| Solid fill / colour | `RGAH_fillRect`, `RGAH_bitBltFixedColor`; `set_color(color,alpha)` scales 8-bit channels and separate alpha to four floats; `0xA00300F0` | `0x8C26E6E0` same packet; OpenVG fill/stroke stack present |
+| Image blit / drawImage | `RGAH_drawImage`, `RGAH_bitBlt`; transforms via matrix (`affine` and `projective`), tiling none/repeat, alpha mask (`setMask`), source CLUT/YUV via CPU conversions | OpenVG `VG_DRAW_IMAGE`/`VG_GPU_*` API names present; command builders match `set_src`/`set_mask` family with extended payloads |
+| Blending | `RGAH_blendingMode` 0..6: `SRC`, `SRC_OVER`, `SRC_IN`, `SRC_OUT`, `DST_OVER`, `DST_IN`, `DST_OUT`; alpha-aware fallback (`__$blend_mode`) when source/dest has no alpha; premultiplied formats; pshader blend modes | OpenVG compositing (`globalCompositeOperation` in RGA Canvas2D; OpenVG Porter-Duff in R-GPVG stack); exact DY800 factor encoding unresolved |
+| Clipping | one rectangle (`RGAH_setClippingArea` / `resetClippingArea`); Canvas2D table limits `.clip()` to one rectangle | OpenVG `VG_GPU_GET_RENDERING_RECT`/display-list state suggests scissor/rendering rectangle; exact state flags unresolved |
+| Antialiasing / quality | `RGAH_renderingQuality` / `RGAH_imageQuality` non-antialiased/antialiased; `pshader_antialiase`; SDK table marks `.clip`, transforms, rect, fill, image, globalAlpha/composite as H/W | R-GPVG shader generators include antialias/edge terms (`0xC0A08820` family); OpenVG stack supports AA by API contract `[DOC]`, mapping not verified |
+| Path / geometry | RGAH `setPath` + display-list/projective generator; RGA C API exposes only `BeginPath`/`Rect`/`Clip` for the accelerated subset; Canvas2D `.fill()`/`.stroke()`/text/lines are not exposed as hardware in the table | OpenVG `VG_DRAW_PATH` and internal `VG_GPU_START_DRAWING`/`LOCK_VERTEX_SHADER` APIs; richer display-list opcodes (`0x1901...`) present |
+| Shader programmability | RGAH exposes generated pixel alpha/color streams and generated vertex/path program; no arbitrary user shader API in RGAH headers | DY800 internal `VG_GPU_LOCK_VERTEX_SHADER`/`LOCK_PIXEL_SHADER` plus extended generator family; shader programs are internal to OpenVG/RGL, no public add-in syscall |
+| Work buffer | RGAH work buffer: `128 + 64 * ceil8(max_height) * 4 * 2` bytes (`R_RGA_CalcWorkBufferSize`), align 64; work buffer B for JPEG separately; max display list constant 128 words | OpenVG/RGL libraries allocate their own GPU work/display-list memory; no public layout/ABI exposed |
+| Add-in reachability | RGAH needs direct R-GPVG MMIO plus OSPL/NCGSYS porting layer; not an add-in ABI | No public syscall/gateway found for `0x8C26xxxx`/R-GPVG; add-ins can only use framebuffer + OS graphics syscalls (`0x00..0x12`) unless calling fixed internal P1 addresses (unsupported) |
+
+### Remaining shader/GPU RE questions `[HYP]`
+
+1. **Pixel shader 32-bit instruction format:** decode bitfields of words
+   `0x6110xxxx`, `0x61e0xxxx`, `0x6510xxxx`, `0x65e0xxxx`,
+   `0x4800xxxx/0x4810xxxx/0x48e0xxxx`, `0x6210xxxx`, `0x401aa1a0/...`;
+   determine register/immediate addressing, source/dest format fields,
+   dual-stream alpha/color relationship, and terminator/trap semantics.
+2. **Vertex shader 8-byte entry format:** classify first-word classes
+   (`0xc0000000`, `0x170f0000`, `0x10000000`, `0x00000000`,
+   `0x1b000000|count` header), second-word fields, and `vshader_f24` output
+   encoding; determine how the 5-entry dispatch block invokes the
+   init/clear/affine/projective sections.
+3. **Display-list word format:** decode `0x1900xxxx`, `0x1901xxxx`,
+   `0x1902xxxx`, `0x1903xxxx`, `0x1905xxxx`, `0x5901xxxx`, `0x5902xxxx`,
+   `0x1400xxxx` and how inline float/coordinate payloads are addressed; map
+   `RGAHDrv_setPath` and DY800 `0x8C279ac2..0x8C27b7c6` to fill/stroke/image
+   operations.
+4. **Register block `+0x2000..+0x202xx`:** assign exact meanings to
+   `+0x2000`, `+0x2018`, `+0x201c`, `+0x2024`, `+0x2028`, `+0x2070`,
+   `+0x207c`, `+0x208c..+0x209c`, `+0x20f8..+0x211c`, `+0x2130..+0x213c`,
+   `+0x2200`, `+0x20218`, and the `0x20218`/`0x2200` geometry/config fields.
+   The DY800 allocator uses `0xFE60207C`, `0xFE6020F8`, `0xFE6020FC`,
+   matching RGAH's `+0x207c/+0x20f8/+0x20fc`; the remaining offsets still
+   need role mapping.
+5. **RGAH 1.01 vs DY800 R-GPVG 2.5.7 protocol deltas:** resolve program
+   upload opcode changes (`A0008000/A0009000` vs `A0002000/A0000638` and
+   `A0010638/A0010630`), `0x0200` draw payload 6 vs 7 words, raw
+   `0x080080xx` variants, mode flag bit positions (SDK bit 22 vs DY800 bit
+   31), and `0x20068` `0xff`/`0xfb`; determine whether these are R-GPVG
+   revision differences or different driver feature sets.
+6. **DY800 high-level shader dispatch:** map `0x8C26E76E` /
+   `0x8C26F0B2` / `0x8C26EC44` and the `0x8C27Cxxx` generator family to
+   OpenVG/RGL draw calls; identify which generated programs are emitted for
+   fill, stroke, image, and mask and whether any are cached/statically
+   precomputed in the image.
 
 ## Unresolved details and limits `[STATIC][HYP]`
 
