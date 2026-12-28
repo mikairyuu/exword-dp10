@@ -486,7 +486,7 @@ factory-test-only and destructive.
   `libdataplus` `sbrk` region ending at `0x74008000` is a linker/library
   layout, not a proven OS memory limit.
 
-### R-GPVG work/surface pool `[STATIC]`
+### R-GPVG work/surface pool `[STATIC][HW]`
 
 - `0x8C023494` initializes a dedicated memory-manager region with
   `0x8C171FC0(base=0xD1000000, size=0xA0000)` before initializing the
@@ -498,20 +498,55 @@ factory-test-only and destructive.
   `0x8C6B4290 = 0xA0000` (size), `0x8C6B4294` (free-list head) and
   `0x8C6B4298` (allocated-list head). The list heads and allocator
   metadata live in the P2 OS heap (`0xADD2xxxx` in the 16 MiB image), not
-  in the P3 data pool.
+  in the P3 data pool. `[HW]` On XD-G4800 the initialized globals read
+  `0x8C6B428C=0xD1000000`, `0x8C6B4290=0x000A0000`,
+  `0x8C6B4294=0xADD203F0` and `0x8C6B4298=0xADD20C40`;
+  `0x8C6B46E4` and `0x8C6B46E8` both read `0`. The latter two are raw
+  fields, not established occupancy counters. A runtime allocation of
+  `0x800` bytes with `0x20` alignment returned `0` with record pointer
+  `0xADD2D5B0`, base `0xD104A380` and span `0x800`; release returned `0`
+  and restored the free/allocated list heads to
+  `0xADD203F0`/`0xADD20C40`. A runtime surface creation through
+  `0x8C27248A` allocated `0x800` bytes from the same pool at `0xD104A380`
+  (record pointer `0xADD2D548`) and moved the raw `USED`/`MAX` fields from
+  `0`/`0` to `0x800`/`0x800`; after surface destruction `USED` returned to
+  `0` while `MAX` remained `0x800` as the peak, and the list heads returned
+  to `0xADD203F0`/`0xADD20C40`.
 - `0x8C17207A(size, alignment, unused, out)` is a top-down first-fit
-  allocator over the pool. It returns a 20-byte record through `out`:
+  allocator over the pool. It scans the free list for a block that can
+  hold `size` bytes aligned to `alignment`, takes the aligned start from
+  the high end of that block, and splits the free-list node. The accepted
+  alignments are powers of two from `1` through `0x8000`. It returns `0`
+  on success and writes a 20-byte record through `out`:
   - `+0x00 = base` (aligned address)
   - `+0x04 = span including alignment padding`
   - `+0x08 = base`
   - `+0x0c = base`
   - `+0x10 = base`
-  `0x8C17224A(record)` frees it. Wrappers `0x8C29FB34` / `0x8C29FB60`
-  call alloc/free; accessors `0x8C1722F6`, `0x8C1722FA`, `0x8C1722FE`
-  and `0x8C172302` return fields `+8`, `+12`, `+0`, `+16`
-  respectively. Thus the two address accessors used by bitmap
+  Error returns in the allocator path are `0xFFFFFF03` for `size <= 0` or
+  an unsupported alignment, `0xFFFFFF06` when no free block can satisfy
+  the request, and `0xFFFFFF04` when the P2 heap cannot allocate an
+  internal 16-byte list node or the 20-byte record.
+- `0x8C17224A(record)` frees the allocation by looking up the record's
+  `+0x00` base in the allocated list. It returns `0` on success or
+  `0xFFFFFF03` if the base is not in that list. It dereferences `record`
+  before any null check, so callers pass a non-null validated record.
+  Wrappers `0x8C29FB34(size, alignment, ignored, out)` and
+  `0x8C29FB60(record)` call alloc/free; the allocator wrapper takes a
+  `void **` at `out`, stores the record pointer only on success, and
+  returns the same `0`/error code. Its third argument is ignored by the
+  allocator (some callers pass a count there). Accessors `0x8C1722F6`,
+  `0x8C1722FA`, `0x8C1722FE` and `0x8C172302` return fields `+8`, `+12`,
+  `+0`, `+16` respectively. Thus the two address accessors used by bitmap
   descriptors (`0x8C1722F6` and `0x8C1722FE`) always return the same
   base address.
+- Neither `0x8C17207A` nor `0x8C17224A` takes a lock, waits on an event,
+  masks interrupts or calls an OS service. Their only external calls are
+  the non-blocking P2 heap helpers `0x8C0B0CF0` (allocate) and
+  `0x8C0B0C48` (free). Actual firmware allocation paths call these
+  routines before taking the graphics state locks (`0x8C26DAA2` /
+  `0x8C26DB8E`); the pool has no internal synchronization, so callers
+  must serialize access so alloc/free do not execute concurrently.
 - Pool users include the five graphics pools allocated by `0x8C26D01A`
   (sizes `0xE000` ×2, `0x2404`, `0x54`, `0x4000`), the `0x3080`-byte
   work/template block from `0x8C26D41C`, display-list arenas carved from

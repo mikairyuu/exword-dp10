@@ -60,6 +60,67 @@ Verified CPG (`0xA4150000`) register values:
   - `fadd`: 3.05 cycles/op (SH7734 FADD latency 3);
   - `fmul`: 5.08 cycles/op (SH7734 FMUL latency 5).
 
+### Module-stop register access map `[STATIC]`
+
+CPG module-stop registers are `MSTPCR0=0xA4150030`,
+`MSTPCR1=0xA4150034` and `MSTPCR2=0xA4150038`; a set bit stops the
+module clock and a cleared bit enables it (`[DOC]`). The 16 MiB image and
+the relocated RSRAM blob contain no access to `MSTPCR1`. The tables below
+list the recovered `MSTPCR0`/`MSTPCR2` accesses, including computed-base
+and pointer-based accesses. "Set" means bit value 1 (module stop);
+"clear" means bit value 0.
+
+#### MSTPCR2 accesses `[STATIC]`
+
+| Bit | Access sites | Operation |
+|---:|---|---|
+| 31 | `0x8C03417C`, `0x8C0341A2`; `0x8C171AE4`, `0x8C171B7A` | `0x8C03417C` clears bit31 and polls until 0; `0x8C0341A2` sets bit31 and polls until 1. `0x8C171AE4` clears and `0x8C171B7A` sets bit31 through the pointer at `0x8C6B426C` (`0xA4150038`); `0x8C26A4A4` is a duplicate pointer word. The graphics/font service state machine and R-GPVG library usage are described in `11-rgpvg-protocol.md`. |
+| 29 | `0x8C0284E0`, `0x8C028504`; blob `0xFD800DCC`, `0xFD80333C`, `0xFD803390` | `0x8C0284E0` clears and `0x8C028504` sets (MMC clock enable/disable). Blob `0xFD800DCC` reads bit29, returns the old value and clears it; `0xFD80333C` sets and `0xFD803390` clears bit29. |
+| 27 | `0x8C00426E` (site `0x8C004300`) | Clears bit27 (`0xF7FFFFFF`). |
+| 26 | `0x8C006BB0`, `0x8C006BCC`; test in `0x8C04C074` | `0x8C006BB0` clears and polls until 0; `0x8C006BCC` sets and polls until 1. `0x8C04C074` tests bit26 after bit21. |
+| 25 | sites `0x8C037874`, `0x8C0378B0` | Clears (`0xFDFFFFFF`) and sets (`0x02000000`). |
+| 24 | sites `0x8C0AFBCC`, `0x8C0AFBD8` | Clears (`0xFEFFFFFF`) and sets (`0x01000000`). |
+| 22 | sites `0x8C0AF9DE`, `0x8C0AF9EA`; test in `0x8C0AFC60` | Clears (`0xFFBFFFFF`) and sets (`0x00400000`); `0x8C0AFC60` tests bit22. |
+| 21 | `0x8C03EAE8` (sites `0x8C03EBB6`, `0x8C03EC0C`); test in `0x8C04C074` | Clears (`0xFFDFFFFF`) and polls until 0; sets (`0x00200000`) and polls until 1. |
+| 20 | `0x8C04CC5C`, `0x8C0A6C40`, `0x8C0A7518` clear; `0x8C0A70C8`, `0x8C0A71C0`, `0x8C0A7410`, `0x8C0A75D0` set; test in `0x8C04BFF6` | Computed through base `0xA4150014 + 0x24`. These functions also access `0xA4150014` bit8 and other USB/PFC state. |
+| 19, 10 | `0x8C06F6EC`, `0x8C06F700` | Clears both (`0xFFF7FBFF`) and sets both (`0x00080400`). |
+| 19, 14, 13, 6, 5 | `0x8C035104` (called by `0x8C0350D0`) | Sets `0x00086000` (bits 19,14,13) then clears `0x00000060` (bits 6,5) in MSTPCR2; also sets `0x000E2000` (bits 19,18,17,13) in MSTPCR0. |
+| 16 | `0x8C0636C0`, `0x8C0636D0` | Sets (`0x00100000`) and clears (`0xFFFEFFFF`). |
+| 14 | `0x8C0010CC`, `0x8C0010FE`; blob `0xFD8032FA`, `0xFD80334C` | Boot/init-table paths clear bit14 using the sign-extended word mask `0xBFFF`. Blob helpers also set bit12, clear bit14, write `0xA4600004`, and touch PFC and `0xA4CC009C` registers. |
+| 12 | blob `0xFD8032FA`, `0xFD80334C` | Sets bit12 (`0x1000`) together with clearing bit14. |
+| 11 | `0x8C034F08`, `0x8C034F16` | Sets (`0x0800`) and clears (`0xF7FF` sign-extended). |
+| 9 | `0x8C069156`, `0x8C069170`; test in `0x8C04C02C` | Computed through base `0xA4150008 + 0x30`. `0x8C069156` clears and `0x8C069170` sets bit9 while updating `FCLKACR` (`0xA4150008`) and `SPUCLKCR` (`0xA415003C`); `0x8C04C02C` tests bit9. |
+| 2 | `0x8C01CD3C`, `0x8C01CD56`; used by `0x8C01CEBC`, `0x8C01D10C` | `0x8C01CD3C` clears and polls until 0; `0x8C01CD56` sets bit2. |
+
+#### MSTPCR0 accesses `[STATIC]`
+
+| Bit | Access sites | Operation |
+|---:|---|---|
+| 19, 18, 17, 13 | `0x8C035104` | Sets `0x000E2000` together with the MSTPCR2 updates above. |
+| 14 | `0x8C01BCAE`; blob `0xFD8008A4` (site `0xFD8008D0`) | `0x8C01BCAE` records whether bit14 was set, clears it while using CMT (`0xA44A0000`/`0xA44A0060`), and restores bit14 at `0x8C01BDA6` if it was originally set. Blob `0xFD8008A4` performs the same bit14 clear around an `A44A` timer sequence. |
+| 7 | `0x8C06D08E`, `0x8C06D09C` | Clears (`0xFF7F` sign-extended) and sets (`0x80`). |
+
+#### Computed and pointer-based CPG accesses `[STATIC]`
+
+- Base `0xA4150008` is used by `0x8C069156`/`0x8C069170`; offsets `+0x30`
+  and `+0x34` reach `MSTPCR2` (`0xA4150038`) and `SPUCLKCR`
+  (`0xA415003C`).
+- Base `0xA4150014` is used by `0x8C04CC5C`, `0x8C0A6C40`,
+  `0x8C0A70C8`, `0x8C0A71C0`, `0x8C0A7410`, `0x8C0A7518`,
+  `0x8C0A75D0` and `0x8C070FA6`. Offset `+0x24` reaches `MSTPCR2`;
+  offset `+0x18` reaches `0xA415002C`. `0x8C070FA6` reads
+  `0xA4150014` bit8.
+- The pointer word at `0x8C6B426C` and its duplicate at `0x8C26A4A4`
+  hold `0xA4150038`; only `0x8C171AE4`/`0x8C171B7A` dereference these
+  pointers to modify `MSTPCR2` bit31.
+
+Public SH7724 clock tables assign MSTPCR2 bit29 to MMC, bit26 to ATAPI,
+bit25 to TPU, bit24 to IrDA, bit21 to USB1, bit20 to USB0, bit19 to 2DG,
+bit10 to 2DDMAC, bit9 to SPU, bit6 to JPU, bit5 to VOU and bit2 to VEU0
+(`[DOC]`). DY800 firmware also accesses bits 31, 16, 14, 12 and 11,
+which are unassigned in that public SH7724 table. The R-GPVG clock-gate
+candidate is `MSTPCR2` bit31 (`[HYP]`; see `11-rgpvg-protocol.md`).
+
 ## Display `[HW][STATIC]`
 
 - Framebuffer window: P2 `0xACA00000`.

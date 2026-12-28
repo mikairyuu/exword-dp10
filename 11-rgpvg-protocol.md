@@ -293,6 +293,101 @@ state and program arrays in P1 globals; concurrent direct MMIO use
 would corrupt those globals unless the firmware library is stopped or
 its global state is preserved and restored as a unit.
 
+### 1.7 Clock gating and service state machine `[STATIC]`
+
+The R-GPVG module clock is gated by `MSTPCR2` (`0xA4150038`) bit31.
+The full cross-register access inventory is in `01-hardware.md`.
+
+- `0x8C171AE4` clears bit31 and `0x8C171B7A` sets bit31 through the
+  pointer at `0x8C6B426C` (`0xA4150038`; duplicate pointer word at
+  `0x8C26A4A4`). `0x8C171AE4` also initializes a `0x44`-byte state
+  block at `0x8C6AD8B0`.
+- R-GPVG library init `0x8C29B940` checks `0x8C6B4708`, calls
+  `0x8C29B5B0`, initializes its state arrays and sets `0x8C6B4708 = 1`
+  when `0x8C29F866` returns 1. `0x8C29B5B0` calls `0x8C171AE4`, which
+  clears bit31 (module clock enabled). Library shutdown `0x8C29B9C6`
+  calls `0x8C29B5F6`, whose `0x8C171B7A` call sets bit31 (module clock
+  stopped) and clears the library state.
+- Graphics subsystem init `0x8C023494` calls `0x8C29B920(0)`,
+  `0x8C29B940`, `0x8C29B4B4`, then the GPU driver init `0x8C26C674`.
+  Graphics teardown `0x8C02365C` calls `0x8C29B4EE`, the GPU driver
+  teardown `0x8C26C6BC`, then `0x8C29B9C6` (which sets bit31), then
+  `0x8C17200A`.
+- The direct clock helpers `0x8C03417C` (clear bit31, poll until 0) and
+  `0x8C0341A2` (set bit31, poll until 1) are used by the font/text
+  rendering service state machine `0x8C0341CE(arg)`. Its state variable
+  is `0x8C603BF0`:
+  - state 0: `0x8C034256` writes `0xA4600000 = 0x06060606`, calls
+    `0x8C04F720`, sets state 1;
+  - state 1: `0x8C03427E` calls `0x8C023494`, sets state 2;
+  - state 2: `0x8C03429A` calls `0x8C0349AA(0x8C603BB0)`,
+    `0x8C033C72` and `0x8C033E56`, sets state 3;
+  - after state handling, if state is greater than 2 and `arg == 1`,
+    `0x8C0341CE` calls `0x8C03417C` to clear bit31 and reopen the
+    module clock. The font/text gateway entries `0x8C03437C` and
+    `0x8C03441C` call `0x8C0341CE(1)` in a retry loop before their
+    text/font operations.
+- `0x8C0342D4` (`FD800360[3]`, wrapper `0x8C57EBE4`) runs the state
+  machine through state 3 and then calls `0x8C0341A2`, leaving bit31
+  set (module clock stopped). `0x8C034316` (`FD800360[4]`) calls
+  `0x8C033CCC`, `0x8C034A66(0x8C603BB0)` and `0x8C02365C` (full
+  graphics teardown). `0x8C0493EC` calls `0x8C0341CE(0)` up to three
+  times and then calls `0x8C034316`.
+- `0x8C04A694` (called through `0x8C04A062` and `0x8C04A0A6`) calls
+  `0x8C0341A2` on its `param_2` not-2/not-0 branch and on the
+  `param_2 == 0, param_3 != 0` branch. On the same branch it later
+  reaches `0x8C0341CE(0)` and `0x8C02838C`. If the state is already 3
+  and bit31 was set by `0x8C0341A2`, `0x8C0341CE(0)` skips the
+  `arg == 1` reopen path, so MSTPCR2 bit31 can remain set while the
+  software initialization flags (`0x8C6B42E4`, `0x8C6B46C0`,
+  `0x8C6B42CC`) and state variable remain initialized.
+- Bus readback values from `0xFE600000` while bit31 is set and register
+  context retention across bit31 gating are `[HYP]`.
+
+### 1.8 Runtime state snapshot `[HW]`
+
+Read-only runtime sampling on XD-G4800 (DY800, BIOS/OS 01.00) confirmed
+the initialized state described above:
+
+- Environment at the sampling point: `SR=0x40000101`, `VBR=0x8C0B2808`,
+  `MMUCR=0xA4004981`, `PASCR=0x80000000`, `PVR=0x10300B00`,
+  `PRR=0x00004E00`, `[0x74000000]=0x8C5381C4` and
+  `[0x8C5381D0]=0x8C5B6DC0`. A later sample reported
+  `MMUCR=0x7800E181` while `AT` (bit 0) remained set; the other gate
+  values were unchanged.
+- Graphics guards: `0x8C6B42E4=1`, `0x8C6B46C0=1`,
+  `0x8C6B42CC=1`, `0x8C6B42D0=0x8C26CE40`, `0x8C6B4718=0`.
+- Pool and credit: `0x8C6B428C=0xD1000000`, `0x8C6B4290=0x000A0000`,
+  `0x8C6B4294=0xADD203F0`, `0x8C6B4298=0xADD20C40`,
+  `0x8C6AE478=0x000001B7`. The words at `0x8C6B46E4` and
+  `0x8C6B46E8` both read `0`; these are raw fields, not established
+  occupancy counters. A runtime allocation of `0x800` bytes with `0x20`
+  alignment returned `0`, with record pointer `0xADD2D5B0`, base
+  `0xD104A380` and span `0x00000800` (record fields `+8`, `+0xC` and
+  `+0x10` also `0xD104A380`). The list heads read free `0xADD203F0` /
+  allocated `0xADD20C40` before the call, free `0xADD203F0` / allocated
+  `0xADD2D5C8` after allocation, and the original two heads again after
+  release; release returned `0`.
+- Configuration words: `0x8C6B46C4=0xE0`, `0x8C6B46C8=0x40`,
+  `0x8C6B46CC=0xE000`, `0x8C6B46D0=0x2404`,
+  `0x8C6B46D4=0x54`, `0x8C6B46DC=0x4000`,
+  `0x8C6B46E0=0x22498`.
+- Driver state: `[0x8C6ADF48]=0x10052821`, fields `+0x04=0x1D`,
+  `+0x08=0x1C`, `+0x24=0x74F` and `+0x30=0x1B`. Work-slot
+  `+0x10` fields read `0xD1092000` for slot 0 and `0xD1084000` for
+  slot 1. Driver-state tail words at `0x8C6AE01C` and `0x8C6AE028`
+  read `0xD107DB98` and `0xD1081B80`.
+- Event states: all six handles stored at state offsets
+  `+0x18`, `+0x1C`, `+0x10`, `+0x0C`, `+0x14` and `+0x20` resolved
+  to valid entries of the 64-slot array at `0x8C6AD904 + 20*i`.
+  Observed patterns were `S3=0x0001`, `S4=0x0000`, `S5=0x0020` and
+  `S6=0xFFFF`.
+- Code-entry reads: byte-wise checks over the first 32 bytes of 15
+  routine entry points matched the image values for all 15, including
+  the 2-byte-aligned entries `0x8C26E3AA`, `0x8C26F0B2`,
+  `0x8C27248A` and `0x8C17207A`. SH-4A requires 4-byte alignment for
+  32-bit loads, so code-prefix checks use 8-bit loads.
+
 ## 2. FIFO packet reference `[STATIC][SDK]`
 
 ### 2.1 Packet families and observed roles
@@ -750,6 +845,35 @@ object). The P3 pool is identity-mapped by the TLB with `PTE.C=0`
 P1/P2 surfaces need explicit writeback/invalidate handling `[HYP]`; the
 exact GPU bus interpretation of the address is still unresolved
 (section 7.4).
+
+### 5.1.1 Hardware-observed surface lifecycle `[HW]`
+
+A runtime 32x32 RGB565 surface creation through the firmware image API
+(`format=3`, `width=32`, `height=32`, `quality=1`) on XD-G4800 confirmed
+the descriptor and ownership model above:
+
+- Create returned handle `0x10000001` and allocated a `0x800`-byte backing
+  at `0xD104A380` (span `0x800`). Descriptor fields read format `3`,
+  16 bpp, `32x32`, stride `0xFFFFFFC0`, addresses `+0x1C`/`+0x20` both
+  `0xD104AB40` (`base + 0x7C0`), flag `1`, quality `1`, and owner self at
+  descriptor `+0x30`. The object reference count was `0x10000002` while
+  the surface was retained in the context active list, with the object
+  tree root and active-list head/tail all pointing at the object.
+- Writing a deterministic 1024-pixel RGB565 pattern through the
+  descriptor row base (`+0x20`) and stride (`-64`) and reading it back
+  verified every pixel (CRC-32 `0x9204BDE8`), including after a bounded
+  delay, confirming the uncached P3 backing view.
+- The firmware create call ran the internal GPU clear path (consuming 20
+  software FIFO credit words, `0x1B7 -> 0x1A3`) and left context
+  `+0xBCC = 1`; no reboot or direct MMIO was involved.
+- The active-list reference must be released before public destroy for
+  immediate reclamation: after releasing it and destroying the handle,
+  the object-tree root and active list returned to zero, pool free and
+  allocated list heads returned to `0xADD203F0`/`0xADD20C40`, pool `USED`
+  returned to `0` (`MAX` retained `0x800` as peak), and object-allocator
+  current bytes returned to `0xF040` with peak `0xF0A4` and generation `1`
+  (100 accounting bytes for the 96-byte object). Context `+0xBCC` remained
+  `1` because destroy does not reset the last-clear path state.
 
 ### 5.2 Format normalization and pixel operations
 

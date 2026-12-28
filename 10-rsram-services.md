@@ -196,7 +196,7 @@ Static code recovery identifies 87 normal functions inside
 | `0xFD8005AC` | entry/power | Main standby/resume driver: selects FD8036F4 or FD80384C path, polls A44D00DC/A4140024/A44B0014/A4050002, invalidates state, and on init path does clock/PFC + MMC card setup/resume. |
 | `0xFD80087C` | clock | Return (A4150000 & 0xF) != 3. |
 | `0xFD80089A` | clock/PFC | Return (A4050124 & 8) == 0. |
-| `0xFD8008A4` | time/delay | Variable-count wait/status routine around A44A0000/A44A0060..68 using FD80266C/FD8023DC arithmetic helpers. |
+| `0xFD8008A4` | time/delay | Variable-count wait/status routine around A44A0000/A44A0060..68 using FD80266C/FD8023DC arithmetic helpers; also checks/clears MSTPCR0 (`0xA4150030`) bit14 before the `A44A` sequence. |
 | `0xFD8009B2` | time/delay | Delay/status wait using A44A registers and FD80266C/FD8023DC; count is scaled x100. |
 | `0xFD8009C2` | power/reset | Clear A44D00D0 bit1 then halt loop. |
 | `0xFD8009E8` | power/reset | Clear A44D00D0 bit1 and reset A44D00DC/A44D00D4/A44D00D8 state. |
@@ -212,7 +212,7 @@ Static code recovery identifies 87 normal functions inside
 | `0xFD800D5A` | MMCIF timeout | Timeout comparison helper built on FD800D4C/FD800D7C. |
 | `0xFD800D7C` | MMCIF timeout | Return 0x7FFFFFFF (with stub FD800D4C). |
 | `0xFD800D90` | PFC/clock | MMCIF-adjacent PFC/clock pin setup using A4050134/A4050156/A4050116/A4050114. |
-| `0xFD800DCC` | clock | Read/clear A4150038 bit 29 (clock-stop/status test). |
+| `0xFD800DCC` | clock | Read A4150038 (`MSTPCR2`) bit29, return the old value, and clear bit29 (module-stop/status test). |
 | `0xFD800DF6` | MMCIF IRQ | Install MMCIF interrupt priority/mask A40800B0/A408000C and return prior bits. |
 | `0xFD800E80` | MMCIF IRQ | Set MMCIF interrupt priority/mask A40800B0/A408000C. |
 | `0xFD800EBA` | PFC/MMCIF | Delay/PFC A4050134 toggle sequence. |
@@ -298,6 +298,10 @@ helpers, exception-return stubs, or continuation/trampoline code.
 | `0xFD802364` | state | Ensure upper byte of `FD800010` is `0xCA00`; returns current value |
 | `0xFD80237C` | state | Copy 16 bytes `FD803980 -> FD800000` |
 | `0xFD8023AE` | state | Compare 16 bytes at `FD800000` vs `FD803980`; returns equal flag |
+| `0xFD8032FA` | clock/PFC | Set MSTPCR2 (`0xA4150038`) bit12 and clear bit14; pulse `0xA4600004`, set `A4050158` bits, and update `0xA4CC009C`/`0xA4050182`. |
+| `0xFD80333C` | clock | Set MSTPCR2 bit29 (`0x20000000`). |
+| `0xFD80334C` | clock/PFC | Set MSTPCR2 bit12 and clear bit14; same `A4600004`/PFC/A4CC register side effects as `FD8032FA`. |
+| `0xFD803390` | clock | Clear MSTPCR2 bit29 (`0xDFFFFFFF`). |
 
 The range `0xFD801D50..0xFD802224` also contains exception/standby vector
 code and literal pools around the `sleep`/wake sequence; not every byte is a
