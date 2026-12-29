@@ -69,8 +69,12 @@
   `MLDMLSR=0x3C0`, completed the one-shot update, and a subsequent
   528x320 config restored the normal LCD framebuffer/timing. Redirecting
   the selector-66 target to LCD framebuffer or add-in BSS aliases left
-  all tested pixels unchanged. A 32-bit-store CPU 2x nearest-neighbour
-  scaler from 240x160 to 480x320 was pixel-exact at about 41.9 fps, and
+  all tested pixels unchanged. Raw positive-stride 480x80 P3 targets
+  were drawn pixel-exactly with selector-66 scale(2,2), including
+  selector-25 translation for four strips; four one-shot LCDC updates
+  (`x=24`, `y=0/80/160/240`) were visibly retained across the full
+  480x320 centered area. A 32-bit-store CPU 2x nearest-neighbour scaler
+  from 240x160 to 480x320 was pixel-exact at about 41.9 fps, and
   full-screen `sys_refresh` took about 31.1 ms. Hand-built descriptors
   targeting masked physical framebuffer/add-in RAM addresses validated
   and completed on other GPU paths but did not produce matching CPU

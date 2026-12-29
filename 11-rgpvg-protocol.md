@@ -1102,6 +1102,31 @@ the descriptor and ownership model above:
   the LCD framebuffer (`0x0CA00000`) returned 0 and restored
   `MLS=0x420`, `HC=0x00420047`, `VL=0x01400158` within `0x20E` ticks
   (about 16.0 ms; the 480x32 update took `0x60` ticks, about 2.9 ms).
+- Strip target and partial LCDC presentation `[HW]`: a raw positive-stride
+  target view (view flag `0`, stride `+960`, base `0xD1000000`; stored
+  target ST=`0x3C0`, A=`0xD1000000`, FL=`0`) accepted selector-66 draw
+  and matched a 240x160 source scaled 2x over the full 480x80 strip
+  (`MIS=0` over `0x9600` pixels). On that target, selector 25
+  `translate(0,-80)` followed by selector 26 `scale(2,2)` produced
+  `pat_pixel(x>>1,(y+80)>>1)` over all 480x80 pixels (`MIS=0`),
+  confirming the per-strip mapping. Four 480x80 strips were then
+  rendered through one reused P3 buffer at `0xD1000000`, each presented
+  with direct LCDC config: stride 480, `x=24`, `y={0,80,160,240}`,
+  `w=480`, `h=80`, and a shifted source base
+  `0xD1000000 - y*960 - 48` so `0x8C03D260` added
+  `(stride*y+x)*2` back to `MLDSA1R=0xD1000000`. The panel visibly
+  retained all four one-shot updates and showed the eight source colour
+  bands stacked top-to-bottom in the 480-wide window centered at
+  physical columns 24..503. In the same run `STR8 FLIP` (normalized
+  negative-stride target with negative Y scale) failed pixel matching
+  (`MIS=0x4F66`), so the verified strip path uses raw positive-stride
+  targets. One-shot completion waits for the 480x80 updates were
+  `0x286/0x106/0xBD/0xDA` ticks (~19.7/8.0/5.8/6.6 ms at 30.52
+  us/tick); selector-66 submission was mostly 13-17 ticks with one
+  `0xBCA`-tick outlier, and CPU buffer checks immediately after
+  selector-66 observed not-yet-written rows (the GPU write is
+  asynchronous relative to later CPU reads), so a completion fence is
+  required before reusing or scanning a strip buffer.
 - External image-draw target check `[HW]`: using the same crafted target
   view, a 64x64 selector-66 destination was pointed at the LCD
   framebuffer tile aliases (physical `0x0CA423A0`, P1 `0x8CA423A0`, P2
@@ -1599,12 +1624,14 @@ geometric transform.
   config, pixel-exact CPU 2x nearest-neighbour scaling and full-screen
   refresh timing are hardware-verified (`5.1.2`). Selector-66 target
   writes to tested LCD framebuffer and add-in BSS aliases left all
-  pixels unchanged. Still not hardware-verified: non-normal image/paint
-  modes through `0x270FAA`/`0x26F0B2` (`0x1B00..0x1B03` fill-state
-  paint branches); selector 79 colour-matrix pixel output; coherent
-  GPU/CPU access to app RAM or the LCD framebuffer through masked
-  physical addresses; and a full 480x320 target plus sustained
-  frame-rate timing.
+  pixels unchanged; raw positive-stride 480x80 strip draws and four
+  retained/centered LCDC strip updates were verified visually. Still
+  not hardware-verified: non-normal image/paint modes through
+  `0x270FAA`/`0x26F0B2` (`0x1B00..0x1B03` fill-state paint branches);
+  selector 79 colour-matrix pixel output; coherent GPU/CPU access to
+  app RAM or the LCD framebuffer through masked physical addresses;
+  full 480x320 contiguous target; selector-66 completion fence; and
+  sustained frame-rate timing.
 
 ## 6. Capability audit and negative findings `[STATIC][SDK][DOC]`
 
