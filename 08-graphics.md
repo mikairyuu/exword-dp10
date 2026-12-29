@@ -75,7 +75,11 @@
   (`x=24`, `y=0/80/160/240`) were visibly retained across the full
   480x320 centered area. A 32-bit-store CPU 2x nearest-neighbour scaler
   from 240x160 to 480x320 was pixel-exact at about 41.9 fps, and
-  full-screen `sys_refresh` took about 31.1 ms. Hand-built descriptors
+  full-screen `sys_refresh` took about 31.1 ms. The 2D-DMAC directly
+  scaled RGB565 240x160 to 480x320 into the centered LCD framebuffer
+  pixel-exactly (~5.0 ms); a 60-frame two-half pipelined presentation
+  averaged ~15.90 ms/frame (~62.9 fps), with a visible moving diagonal
+  seam on the changing checkerboard. Hand-built descriptors
   targeting masked physical framebuffer/add-in RAM addresses validated
   and completed on other GPU paths but did not produce matching CPU
   readback; see `11-rgpvg-protocol.md` for commands, registers, surface
@@ -443,14 +447,27 @@ Main function-table entries (index/offset from `0x8C178FC8`):
 | `0xFE960000` | VOU (video output unit) | public SH7724 address `[DOC]`; no literal reference found in snapshot `[STATIC]` |
 | `0xFFE80000` | 2DG (public SH7734 address) | no reference in snapshot `[STATIC]` |
 
-- 2D-DMAC presence `[STATIC][DOC]`: firmware routines `0x8C006BEE`
+- 2D-DMAC hardware verification `[HW]`: firmware routines `0x8C006BEE`
   (with clock wrappers `0x8C006BB0`/`0x8C006BCC`) and `0x8C007F7E`
   program CH0 registers `0xFEA00014/20/80..0x90` for RGB565 rectangle
   copies with `SFMT=DFMT=0x04200003` (line width 1056 bytes, packed
-  format 3) and poll `CH0CTRL.DMAEN`. The SH7724 manual (section 42)
-  documents eight channels, RGB-format conversion, `CHnCTRL.MX`/`MY`
-  simple 2x magnification in X/Y, and `CHnDPXL`/`SFMT`/`DFMT` stride
-  fields. Hardware verification of the 2x path is pending.
+  format 3) and poll `CH0CTRL.DMAEN`. With MSTPCR2 bits 10 and 26
+  cleared, direct CH0 1:1 copy and `CH0CTRL.MX`/`MY` 2x magnification
+  were pixel-exact inside LCD-framebuffer tiles (`MIS=0`). A full
+  240x160 RGB565 P3 source at `0xD1000000` scaled to 480x320 centered
+  at LCD physical `0x0CA00030` (24-pixel margins) with `MIS=0` over all
+  153,600 pixels (`P00=0xF800`, center `0x001F`); the low-29 alias
+  `0x11000000` failed. A full CH0 transfer took `0xA5`/`0xA6` ticks
+  (~5.0-5.1 ms). An asynchronous two-half presentation benchmark
+  (480x160 top/bottom, scaling the next half while the other half is
+  scanned out, 60 alternating-source frames) averaged 521 ticks per
+  frame (~15.90 ms, ~62.9 fps; total `0x7A27` ticks = 954 ms). Direct
+  LCDC 480x320 took 475 ticks (~14.50 ms); half scans took
+  249/253 ticks (~7.60/7.72 ms), while the 2DDMAC half transfers took
+  about 111 ticks (~3.4 ms) each and overlapped the scan. The changing
+  checkerboard showed a moving diagonal line/seam artifact during
+  two-half refresh; single full-frame display was clean.
+
 - The VEU/BEU code accesses `0xFE920000` and `0xFE930000` directly; these
 are image/video processing engines separate from the LCDC/UI path and the
 GPVG command stream. The public SH7724 manual gives their register maps

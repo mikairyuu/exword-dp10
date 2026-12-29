@@ -220,6 +220,15 @@ RGB565 output in the following operations:
   480x320 centred on the LCD was pixel-exact at about 41.9 fps
   (23.9 ms/frame); a full-screen `sys_refresh` took 31.1 ms and
   returned `1`.
+- The SH7724 2D-DMAC was hardware-verified for RGB565 2x nearest
+  scaling: a 240x160 P3 source at `0xD1000000` scaled to 480x320 in the
+  centered LCD framebuffer with all 153,600 pixels exact (`MIS=0`) in
+  about 5.0 ms. A 60-frame alternating-source two-half pipeline
+  (scaling one 480x160 half while the other half is scanned out)
+  averaged 521 ticks (~15.90 ms/frame, ~62.9 fps); full 480x320 direct
+  LCDC took 475 ticks (~14.50 ms) and the halves took 249/253 ticks
+  (~7.60/7.72 ms). The two-half changing-frame refresh showed a moving
+  diagonal seam artifact; single full-frame presentation was clean.
 
 Cleanup released and destroyed surfaces, left pool `USED=0`
 (`MAX=0x38400`) and object allocator current `0xF040`/peak `0xF1D0`,
