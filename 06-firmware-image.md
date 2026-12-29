@@ -97,7 +97,7 @@ size calculation described in `03-memory-mmu.md`.
 - Only the P1 block `0x8C000000..0x8CFFFFFF` is present.
 - Other P1 blocks are outside the image. Observed add-in SP is
   `0x8D1FFF78`; the current stack lies below an inferred `0x8D200000` top,
-  but its lower bound and safe capacity are not established (`[HYP]`); OS
+  but its lower bound and safe capacity are not established; OS
   buffers/workspaces are referenced from `0x8D200000` upward and are not
   generally free (see `03-memory-mmu.md`).
 - The `0xFD800xxx` RSRAM area itself is outside the image. Its executable

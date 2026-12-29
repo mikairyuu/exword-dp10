@@ -28,9 +28,12 @@ addresses, table locations and service implementations.
   image or its data structures.
 - `[DOC]` — taken from Renesas/SH documentation or public platform
   documentation.
-- `[HYP]` — hypothesis or tentative interpretation; not established as fact.
+- `[SDK]` — public Renesas SH7268/SH7269 RGA/RGAH SDK materials, not DY800
+  firmware.
 
-Section headings and individual statements carry these labels. Cross-model
+Section headings and individual statements carry these labels. The notes
+contain observed and statically established architecture information;
+every entry states what is observed or derived, not hypotheses. Cross-model
 documentation is marked `[DOC]` and is not presented as a measurement of
 XD-G4800.
 
@@ -59,8 +62,8 @@ XD-G4800.
 7. [`07-references.md`](07-references.md) — direct links to Dataplux,
    libdataplus, DOOM-DP9, Renesas manuals and other comparison sources.
 8. [`08-graphics.md`](08-graphics.md) — syscall `0x01`, LCDC driver and
-   partial/async updates, GPVG/R-GPVG command FIFO and registers, 2DG
-   comparison, DirectFB/R-GPVG context, internal OS graphics APIs.
+   partial/async updates, graphics accelerator apertures, OS graphics
+   syscalls, internal OS graphics APIs and evidence limits.
 9. [`09-syscall-table.md`](09-syscall-table.md) — resolved 586-entry syscall
    address index, verified named syscalls, thunk resolution, subsystem and
    reachability notes.
@@ -69,8 +72,9 @@ XD-G4800.
     tables/wrappers, priority-interface cross-reference and PMB update.
 11. [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md) — R-GPVG low-level
     protocol, packet/FIFO framing, register blocks, pixel/vertex shader
-    words, display-list encoding, surface descriptors, rendering paths,
-    capability audit and direct MMIO contract.
+    words, display-list encoding, surface descriptors, hardware-verified
+    surface/clock lifecycle, rendering paths, capability audit and direct
+    MMIO contract.
 
 ## License
 

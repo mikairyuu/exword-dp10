@@ -75,8 +75,7 @@ Header fields:
   and one `<name>.d01`. `infogt*.htm` references the add-in payload with
   `addin="ON,<name>.d01"`. Keep `<name>` to 8.3-compatible length
   (≤8 characters before `.d01`); longer names have been observed to exit
-  immediately `[HW]`, with a device-side length check as the likely cause
-  `[HYP]`.
+  immediately `[HW]`; the exact device-side check is not documented.
 
 ## Entry, exit and runtime state `[HW]`
 

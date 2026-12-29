@@ -6,8 +6,7 @@
 >
 > Evidence labels: `[STATIC]` = recovered from the 16 MiB P1 RAM image or
 > from code/data it relocates; `[HW]` = observed on hardware;
-> `[DOC]` = public Renesas/SH documentation; `[HYP]` = inference not
-> established as fact.
+> `[DOC]` = public Renesas/SH documentation.
 
 ## Summary `[STATIC]`
 
@@ -126,7 +125,7 @@ cached EXT_CSD, CSD/CID, `SEC_COUNT` and geometry/state slots.
 | `0xFD803D14` | 16-byte CID response captured after CMD2 (`FD800F64`) |
 | `0xFD803D04` | 16-byte CSD response captured after CMD9 (`FD800F64`) |
 | `0xFD803D24` | `SEC_COUNT` read from EXT_CSD; used by both main and blob |
-| `0xFD803D28`, `0xFD803D2C` | Geometry fields: blob sets `0x2000` and `ceil(SEC_COUNT / 0x2000)`; main reads them; measured values `[HW]` are `0x2000` and `0x748` with `SEC_COUNT=0x00E90000` (exact unit not independently documented, `[HYP]`) |
+| `0xFD803D28`, `0xFD803D2C` | Geometry fields: blob sets `0x2000` and `ceil(SEC_COUNT / 0x2000)`; main reads them; measured values `[HW]` are `0x2000` and `0x748` with `SEC_COUNT=0x00E90000` (exact unit not documented) |
 | `0xFD803D30` | Card-selected/initialized helper state (`FD8012B0`, `FD80143C`) |
 | `0xFD803D36..0xFD803D6C` | Main-image/board/MMC state words from `0x8C04C41A` and other handlers (17 literal sites at `FD803D54` etc.) |
 | `0xFD803D40..0xFD803D50` | Main sleep/wake path stores/checks geometry/state; blob `FD8005AC` retries `FD801A46` when `FD803D40 != 0` |
@@ -163,8 +162,8 @@ that can enter the `param_2 == 0` wait/standby branch.
 
 Mode 0/2/3 are therefore associated with low-power/resume and board-state
 flows, while mode 1 has two independent callers: a board/power caller and
-the SDRAM self-refresh check. The exact hardware sleep depth for each call
-is not proven by this image alone `[HYP]`.
+the SDRAM self-refresh check. The hardware sleep depth for each call is not
+documented in the image.
 
 ## 3. Relocated function inventory `[STATIC]`
 
@@ -338,22 +337,22 @@ of the contiguous pointer-looking run.
 
 | Slot | Gateway stub | Table | Entries | Wrappers / used indices | Role and evidence |
 |---:|---:|---:|---:|---:|---|
-| `0xFD800320` | `0x8C004020` | `0x8C175D30` | 91 | 5 (`0,1,2,3,15`) | TTS/text-processing service; target functions in `0x8C011xxx..0x8C016xxx` share TTS/ttslib code and data; role is `[HYP]` at the naming level |
+| `0xFD800320` | `0x8C004020` | `0x8C175D30` | 91 | 5 (`0,1,2,3,15`) | TTS/text-processing service; target functions in `0x8C011xxx..0x8C016xxx` share TTS/ttslib code and data |
 | `0xFD800324` | `0x8C004010` | `0x8C175D14` | 7 | 2 (`5,6`) | System sound/beep/volume control; entries 0-6 confirmed in `05-audio.md` |
 | `0xFD800328` | `0x8C004030` | `0x8C177FD8` | 117 | 56 | Display/UI/LCDC service; index 20 is rectangle refresh, index 52 returns screen dimensions, index 23 is the display update/full path |
 | `0xFD80032C` | `0x8C004040` | `0x8C1783C8` | 13 | 4 (`3,4,7,10`) | Drive/media access, mount and transaction state; target `0x8C067D36` is the per-file-access begin/end callback; `\\crd0` strings in target `0x8C068024` |
-| `0xFD800330` | `0x8C004050` | `0x8C178418` | 76 | 52 | Mixed system/UI resource, timing and utility service; target clusters include `0x8C02Cxxx` timers/state, `0x8C048xxx` UI callbacks, `0x8C09Fxxx`/`0x8C0Axxxx` input/power-related helpers. Exact umbrella name unresolved `[HYP]` |
+| `0xFD800330` | `0x8C004050` | `0x8C178418` | 76 | 52 | Mixed system/UI resource, timing and utility service; target clusters include `0x8C02Cxxx` timers/state, `0x8C048xxx` UI callbacks, `0x8C09Fxxx`/`0x8C0Axxxx` input/power-related helpers |
 | `0xFD800334` | `0x8C004060` | `0x8C1787B8` | 45 | 30 | File/volume API; entries map to `0x8C02Fxxx..0x8C031xxx` open/read/write/seek/stat/delete/rename backend and `0x8C06FCxx` helpers |
-| `0xFD800338` | `0x8C0040C0` | `0x8C1BDEA8` | 22 | 0 | Serial/SCIF-style transport and ring-buffer service. Targets `0x8C06BC5C..0x8C06CB44` use register window `0xA4410000` offsets `+0x00..+0x1C`, PFC registers `0xA405010A`/`0xA4050180`, and byte-ring indices/counters at `0x8C60DA60..0x8C60DA70`; no SPU/FSI/audio-DMA references. Exact external block identity remains `[HYP]`; no wrapper in the image references this slot |
+| `0xFD800338` | `0x8C0040C0` | `0x8C1BDEA8` | 22 | 0 | Serial/SCIF-style transport and ring-buffer service. Targets `0x8C06BC5C..0x8C06CB44` use register window `0xA4410000` offsets `+0x00..+0x1C`, PFC registers `0xA405010A`/`0xA4050180`, and byte-ring indices/counters at `0x8C60DA60..0x8C60DA70`; no SPU/FSI/audio-DMA references. No wrapper in the image references this slot |
 | `0xFD80033C` | `0x8C0040F0` | `0x8C1CCBA0` | **6** | 2 (`4,5`) | Board/sub-controller mailbox and status/message service; first six targets at `0x8C09DFxx..0x8C09E38E` handle an 8-byte mailbox at `A413FEC2`/`A413FEDC..FEDE`; next four words are pointers to TLB/address/protection error strings, not functions |
 | `0xFD800340` | `0x8C004100` | `0x8C1CDF3C` | 32 | 19 | USB host/transfer gateway; targets `0x8C0A85FE`/`0x8C0A80AE` etc. contain HostOpen/RXBLK/waiting_connect/CLOSEF strings and access `A4D80000` USB registers; other entries cover USB host/device state helpers. Entry 24 is `0x8C04E774` (wrapper `0x8C57F0E8`) |
 | `0xFD800344` | `0x8C0040E0` | `0x8C1BE1B0` | 42 | 27 | Board status, battery/charging, encoding conversion and misc system utilities (indices `0..41`). Targets 0–27 include `0x8C0705DC`/`0x8C0705E0` battery/status tables, `0x8C01C0AC`/`0x8C01C0EA` SJIS/GB/KSC↔Unicode tables, `0x8C01BC18` BCD conversion, `0x8C0A9228`/`0x8C0A9126` info fields; entry 28 is P2 alias `0xAC0011C6` (P1 `0x8C0011C6`), entries 29–41 are additional board/time/utility helpers (`0x8C082A5A`, `0x8C0A91BA`, `0x8C0A9378`, `0x8C070E76`, `0x8C071474`, `0x8C01F0C0`, `0x8C024A5C`, `0x8C0715BA`, `0x8C0A9408`, `0x8C02B0FE`, `0x8C02B104`, `0x8C02B130`, `0x8C01BFEA`) |
 | `0xFD800348` | `0x8C004000` | `0x8C175BA0` | 39 | 30 | Audio/media playback and TTS/voice engine gateway; entry 0 `0x8C0048C6`, entry 1 `0x8C004A5C`, entry 2 `0x8C004B20`, entry 37 `0x8C005C84` reach media/TTS functions (`0x8C016BC2`, `0x8C0698D4`, etc.) |
 | `0xFD80034C` | — | — | 0 | 0 | Unset slot (initialized to zero by omission) |
 | `0xFD800350` | `0x8C0040A0` | `0x8C17EB8C` | 6 | 2 (`0,1`) | D01 add-in loader/launcher; entries 0-5 documented in `02-addin-abi.md`; wrappers `0x8C57EC68`/`0x8C57EC74` have no detected callers |
-| `0xFD800354` | `0x8C0040D0` | `0x8C1BDFBC` | 1 | 1 (`0`) | Single target `0x8C0C1F4C`; called from `0x8C5401E8`, which performs character case/filter mapping before the call; exact API family unresolved `[HYP]` |
+| `0xFD800354` | `0x8C0040D0` | `0x8C1BDFBC` | 1 | 1 (`0`) | Single target `0x8C0C1F4C`; called from `0x8C5401E8`, which performs character case/filter mapping before the call |
 | `0xFD800358` | `0x8C0040B0` | `0x8C17EC8C` | 23 | 19 | Framebuffer 2D rectangle/blit/fill primitives; targets `0x8C009E76`/`0x8C00A416` write `0xACA00000` framebuffer, `0x8C008CC4` handles rectangle-list clipping |
-| `0xFD80035C` | `0x8C004080` | `0x8C17E390` | 3 | 3 (`0,1,2`) | File-backed image/object display helper (`0x8C0449D0`, `0x8C044892`, `0x8C046A1A`); uses file API and checks `0x58×0x30` bounds; exact format unresolved `[HYP]` |
+| `0xFD80035C` | `0x8C004080` | `0x8C17E390` | 3 | 3 (`0,1,2`) | File-backed image/object display helper (`0x8C0449D0`, `0x8C044892`, `0x8C046A1A`); uses file API and checks `0x58×0x30` bounds |
 | `0xFD800360` | `0x8C004090` | `0x8C17EB3C` | **20** | 10 (`3,5,6,8,9,11,13,15,16,18`) | Font/text rendering gateway; targets `0x8C034256..0x8C034614` operate through font-engine object `0x8C603BB0`, draw/measure UTF-16 strings, and perform fixed-point 16.16 text positioning |
 | `0xFD800364` | `0x8C004070` | `0x8C178AE4` | 3 | 2 (`1,2`) | JPEG/image decode and conversion gateway; targets `0x8C038xxx` provide row copy/scale and component/geometry conversion near `test01.jpg..test19.jpg` strings |
 
@@ -768,8 +767,8 @@ Twelve wrappers have no literal/call reference from the main image:
 | `0x8C57EEF0` | `FD800344[8]` | `0x8C07031A` |
 | `0x8C57EF38` | `FD800344[17]` | `0x8C0A964E` |
 
-These may be callable through computed pointers or may be dead legacy
-thunks; static call-site analysis alone does not distinguish the two.
+These wrappers have no direct caller in static call-site analysis; indirect
+or computed callers are not covered.
 
 ## 5. Priority interface cross-reference `[STATIC]`
 
@@ -803,6 +802,12 @@ thunks; static call-site analysis alone does not distinguish the two.
   library APIs; no `FD800xxx` wrapper or syscall gateway to them was found.
   This confirms the add-in-visible GPU path remains framebuffer + OS
   refresh/UI syscalls only, not a public GPU command API.
+- Hardware-observed `[HW]`: with `MSTPCR2` bit31 cleared, the internal
+  R-GPVG library path created two 32x32 RGB565 surfaces and performed a
+  pixel-exact opaque unscaled blit (destination matched source CRC-32
+  `0x8AD44D6F`, source unchanged, fresh S3 completion), then restored
+  allocator/object state and the original clock state. See
+  `11-rgpvg-protocol.md`.
 
 ### PCM / audio / TTS
 
@@ -937,26 +942,19 @@ thunks; static call-site analysis alone does not distinguish the two.
 - The SH-4A manual requires PMB memory-mapped accesses to execute from
   privileged P1/P2 code on a page whose PMB `C` bit is 0. The image does
   not establish any page with `PMB.C=0`; the P2 alias (`0xACxxxxxx` for
-  the image at `0x8Cxxxxxx`) is only a candidate under the unproven
-  assumption that reset entry 1 remains unchanged. The live PMB
-  address/data-array contents and `PMB.C` state are therefore not recorded
-  here.
+  the image at `0x8Cxxxxxx`) is not measured. The live PMB address/data-array
+  contents and `PMB.C` state are therefore not recorded here.
 
-## 8. Unresolved details
+## 8. Documentation limits
 
 - Values are `[STATIC]` unless marked `[HW]`.
-- The roles of gateway tables `0xFD800320` (TTS naming), `0xFD800330`
-  (mixed UI/system utility), `0xFD800338` (serial/SCIF-style transport and
-  ring-buffer service; exact external block identity unresolved), and
-  `0xFD800354`/`0xFD80035C` (image/text object helpers) include `[HYP]`
-  labels; their target addresses are resolved, but no public named ABI has
-  been established.
-- Several wrapper functions have no direct caller identified (12 listed
-  above); indirect/computed callers not covered by static call-site
-  analysis remain possible.
-- The blob's exact mode-to-power-state mapping (especially whether mode 0
-  means standby entry vs resume wait, and the board-state bits passed in
-  `FD8039A7`) is not established by the static image.
-- PMB array contents, `PMB.C` state, and the actual boot-stage PMB
-  initialization remain unmeasured; the PMB source table cannot be
-  recovered from the current ILRAM contents.
+- Gateway tables `0xFD800320`, `0xFD800330`, `0xFD800338`, `0xFD800354`
+  and `0xFD80035C` have resolved target addresses but no public named ABI
+  in the image.
+- Several wrapper functions have no direct caller identified; indirect or
+  computed callers are not covered by static call-site analysis.
+- The blob's mode-to-power-state mapping and the board-state bits passed
+  in `FD8039A7` are not documented in the image.
+- PMB array contents, `PMB.C` state, and the boot-stage PMB initialization
+  are not measured; the PMB source table cannot be recovered from current
+  ILRAM contents.

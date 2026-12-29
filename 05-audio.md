@@ -133,16 +133,15 @@ Clock divider selection:
 - SH7724 `FCLKACR` divides the clock by `DIV + 1` and requires `DIV` not to
   exceed 41.7 MHz.
 
-### Direct FSI feeding constraint `[DOC][HYP]`
+### FSI/SPU2 feeding `[DOC][STATIC]`
 
 - The SH7724 FSI has a 256-word output FIFO and exposes `A_DODT`
   (`0xFE3C0024`) for CPU writes. The manual requires the SPU2 clock to be
   supplied and SPU2 software reset released for CPU access to FSI.
-- The SH7724 DMAC request-source list does not include FSI. A CPU-driven
-  FSI output would therefore need polling or a timer and would conflict with
-  the SPU2 DSP data path if the DSP is active.
-- The firmware never writes `A_DODT`/`A_DIDT`; bypassing the SPU2 DSPs by
-  direct FIFO writes is a hypothesis not established from the firmware.
+- The SH7724 DMAC request-source list does not include FSI.
+- The firmware never writes `A_DODT`/`A_DIDT`; it configures FSI format,
+  clock and reset registers and transfers audio samples through the SPU2
+  DSP/IO path.
 
 ## SPU2 `[STATIC]`
 
@@ -212,41 +211,28 @@ Clock divider selection:
 - Mode 4/5 tables and the long mode 2/3/6 tables use the same I2C write
   address byte `0x34`.
 
-### Register-table interpretation and codec identity `[HYP]`
+### Register-table interpretation and codec identity `[STATIC][DOC]`
 
-Observed static facts `[STATIC]`:
-
-- The long tables contain register numbers and patterns matching the public
-  AKM AK4675/AK4678/AK4679 audio-block register layout: filter/EQ
-  coefficients around `0x29..0x4F`, 5-band EQ around `0x50..0x6F`,
-  noise-suppression controls around `0x70..0x7D`, and dynamic-volume-curve
-  controls around `0x80..0xAF`.
-- The mode 4/5 tables use low direct register numbers `0x00..0x24`.
-- The write address used by the firmware is I2C byte `0x34` (7-bit `0x1A`).
-- The firmware contains the string `\\crd0\\akmcmd.txt` at `0x8C1C62A4`.
+- The long tables use register numbers and data patterns matching the
+  public AKM AK4675/AK4678/AK4679 register layout: filter/EQ coefficients
+  around `0x29..0x4F`, 5-band EQ around `0x50..0x6F`, noise-suppression
+  controls around `0x70..0x7D`, and dynamic-volume-curve controls around
+  `0x80..0xAF`.
+- Modes 4/5 use low direct register numbers `0x00..0x24`.
+- The firmware writes I2C byte `0x34` (7-bit address `0x1A`).
+- The image contains the string `\\crd0\\akmcmd.txt` at `0x8C1C62A4`.
   Routine `0x8C0894DE` reads it, parses `0xHHHH` tokens into buffer
   `0x8C9F10A8` with count at `0x8C9F1170`, and closes the file via
   `0x8C030402`. The parsed buffer is read by audio test routines
   `0x8C087338`, `0x8C088888`, and `0x8C088AF4`.
-
-Hypothesis `[HYP]`:
-
-- The register numbering is consistent with the AKM AK4675/AK4678/AK4679
-  register-map family. This is a register-layout resemblance only and is not
-  an identification of the installed audio chip.
-
-Constraints against a simple identification:
-
-- Public AK4675/AK4678/AK4679 audio blocks use a 7-bit address `0x12`
-  (write byte `0x24`), while the firmware writes byte `0x34` (7-bit `0x1A`).
-- The AK4679 DSP block can use write byte `0x34` (`00110 CAD1 CAD0 R/W`),
-  but its protocol uses command codes and a different command/register format
-  from the direct register/value writes emitted by `0x8C01B34E`.
-- Some mode 2/6 table words use register bytes above the AK4678 `0xAF`
-  register limit: `0xDB`, `0xDF`, `0xE9`, `0xEB`.
-
-Current status: exact codec part, I2C address decoding, and extended-register
-semantics are not established.
+- Public AK4675/AK4678/AK4679 audio blocks use 7-bit address `0x12`
+  (write byte `0x24`), while the firmware writes byte `0x34` (7-bit
+  `0x1A`). AK4679 DSP uses write byte `0x34` with a command/register
+  format different from the direct register/value writes emitted by
+  `0x8C01B34E`. Some mode 2/6 table words use register bytes above the
+  AK4678 `0xAF` limit: `0xDB`, `0xDF`, `0xE9`, `0xEB`.
+- The image does not identify the exact codec part or extended-register
+  semantics; the register-layout resemblance alone does not establish it.
 
 ## A44C volume/control block `[STATIC]`
 
@@ -296,7 +282,7 @@ The menu presents codes `2..7` as `16k`, `22k`, `24k`, `32k`, `44k`, `48k`.
 - The factory PCM test menu builds paths of the form
   `\crd0\<rate>_<5-digit>.raw`, where `<rate>` is `16k_`, `22k_`, `24k_`,
   `32k_`, `44k_`, or `48k_` for codes `2..7`.
-- `0x8C088888` and `0x8C088AF4` search candidate numbers and stop at the
+- `0x8C088888` and `0x8C088AF4` search numbered filenames and stop at the
   first usable name; the loop bound literal is `0x2710` (10000, so the
   five-digit range `00001`-`09999`).
 - The files are headerless 16-bit sample streams, not RIFF/WAV containers:
@@ -587,7 +573,7 @@ do {
   the audio interrupt handler `0x8C06BB68` (vector table entry `0x8C268EB8`),
   enabled via `0x8C06904E`.
 
-### RAM-only branch and direct staging helpers `[STATIC][HYP]`
+### RAM-only branch and direct staging helpers `[STATIC]`
 
 - **Empty-path branch.** When `0x8C005C84` is called with an empty path
   string, `0x8C0171C0` skips file open, sets `E+0x20 = M+0x04` and
@@ -615,7 +601,7 @@ do {
   teardown. These are internal firmware functions, not a public add-in ABI;
   they share global engine, SPU2, FSI and IRQ state with OS audio.
 
-### RAM-backed playback audit and game-loop limits `[STATIC][HYP]`
+### RAM-backed playback and shared-state limits `[STATIC]`
 
 - **Entry sequence.** The mode-0 paths require `0x8C0048C6(0,0,0,0)` first
   (it calls `0x8C016BC2(0)`, resetting shared media/engine state and waiting
@@ -661,28 +647,26 @@ do {
   `0x8C016802(1)` and `0x8C0167EC` to reset engine state. These are internal
   functions; an early return, error or asynchronous event can leave shared
   context/clock/interrupt state modified unless teardown is still run.
-- **Non-blocking / game-loop paths.** `0x8C017D88` is the same
+- **Non-blocking paths.** `0x8C017D88` is the same
   `0x8C0171C0` trampoline with blocking arg `1`; it returns after initial
   queueing and requires periodic refill/status calls. The mode-2 wrapper
   `0x8C00585C` (gateway entry `FD800348[24]`) checks status bit 2 and engine
   mode 2, sets `0x8C61A7F0`/related descriptor state, calls
   `0x8C01B246`, and enters `0x8C017D88`; `FD800348[25]` (`0x8C005980`) and
-  `[26]` (`0x8C005A0C`) provide status/poll/cancel helpers. The periodic main
-  loop path is `0x8C04A694 -> 0x8C005C62 -> 0x8C01A8E4`, where
+  `[26]` (`0x8C005A0C`) provide status/poll/cancel helpers. The periodic
+  main loop path is `0x8C04A694 -> 0x8C005C62 -> 0x8C01A8E4`, where
   `0x8C01A8E4` performs refill, submission and status handling (calling
   `0x8C0191D8`, `0x8C01BDF0`, and `0x8C005980`). Without that pump,
-  non-blocking playback stalls or underruns. No public add-in non-blocking
-  PCM API was found; a game loop using these internal paths would share
-  engine/event state with the OS UI and could be torn down by file/menu
-  transition state (`0x8C048FBE`). The mode-2 path's RAM-only behavior is not
-  established.
-- **Compatibility with application RAM.** A game source buffer placed in a
-  validated P1 RAM region can be used by the RAM-only branch if the region is
-  genuinely owned and stays readable during playback; it must not share the
-  `0x8D360000` capture block or the internal staging rings. The persistent
-  blockers are the lack of a public audio API, unverified volume behavior,
-  shared-engine side effects, and the need for periodic pumping in any
-  non-blocking design.
+  non-blocking playback stalls or underruns. These internal paths share
+  engine/event state with the OS UI, and file/menu transition state can
+  invoke cleanup through `0x8C048FBE`. No public non-blocking PCM API was
+  found.
+- **Source buffer ownership.** The RAM-only branch reads a caller-provided
+  source buffer for `M+0x04` bytes through `M+0x20 + M+0x00`; the engine
+  advances `M+0x00`, decrements `M+0x04`, and does not allocate, copy, or
+  free the source. The buffer must remain readable and stable for the
+  playback duration and must not alias the shared `0x8D360000` capture
+  block or the internal staging rings (`0x8C7931C0`/`0x8C77F000` area).
 - **Hardware confirmation `[HW]`.** On XD-G4800, calling the internal
   sequence `0x8C0048C6(0,0,0,0)` -> preloaded `M` with an 8192-byte stereo
   16 kHz signed 16-bit little-endian buffer at P0 `0x74000450` ->
@@ -763,7 +747,7 @@ pattern/timer sequence using direct coarse/fine volume.
     Other entries are test/UI and helper routines. Static call-site analysis
     links 26 of its 30 wrappers to syscall paths.
   - `FD800320` / stub `0x8C004020` → table `0x8C175D30` (91 entries) is a
-    TTS/text-processing service (`[HYP]` naming) adjacent to the TTS rodata;
+    TTS/text-processing service adjacent to the TTS rodata;
     none of its five wrappers is reached by direct call-site analysis from
     the syscall table.
   - Because `0x8C004000` is an internal P1 dispatch table and its entries

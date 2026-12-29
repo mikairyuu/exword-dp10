@@ -36,8 +36,9 @@
 
 ## Graphics comparison sources `[DOC]`
 
-These are public cross-model references for `08-graphics.md`; they do not
-describe DY800-specific registers or command encodings.
+These are public cross-model references for `08-graphics.md` and
+`11-rgpvg-protocol.md`; they do not describe DY800-specific registers or
+command encodings.
 
 - **SH7724 GStreamer Multimedia Framework** (R01AN0511EU0100, Rev. 1.00,
   Jan 2011): DirectFB user-space 2D stack, UIO 2DG driver, Linux fbdev
@@ -58,7 +59,7 @@ describe DY800-specific registers or command encodings.
 
 These public Renesas SH7268/SH7269 graphics-SDK materials are used for
 comparative static analysis of the R-GPVG low-level driver and shader/command
-structure in `08-graphics.md`; they are not DY800 firmware and are not
+structure in `11-rgpvg-protocol.md`; they are not DY800 firmware and are not
 hardware-verified on XD-G4800:
 
 - **SH7268/SH7269 Group Graphics Library RGA Application Note**,
@@ -73,11 +74,11 @@ hardware-verified on XD-G4800:
   (R01AN2865JJ0212, R01AN2856JJ0101), bundled with the same SDK package:
   usage/reference material for the RGA API.
 
-## Audio register-map comparison sources `[HYP]`
+## Audio codec comparison sources `[DOC]`
 
-These sources are used only to evaluate the AKM register-layout hypothesis in
-`05-audio.md`. They are not evidence that the XD-G4800 uses a particular AKM
-part.
+Public AKM codec datasheets are used only to compare register numbering
+with the DY800 audio tables. They are not DY800 measurements and do not
+identify the installed codec:
 
 - **AKM AK4678** datasheet (official AKM PDF):
   <https://www.akm.com/content/dam/documents/products/audio/audio-codec/ak4678ecb/ak4678ecb-en-datasheet.pdf>

@@ -52,7 +52,7 @@ Verified CPG (`0xA4150000`) register values:
   PLL 196.608 MHz, Iphi/Sphi/Bphi 49.152 MHz, Pphi 32.768 MHz. This matches
   the measured core clock and the 32768 Hz-class timer input. The FLL
   fields (`SELXM=01`, `FLF=0x2EE` in FLLFRQ `0x42EE`) are not decoded by
-  the public SH7724 tables and remain `[HYP]`.
+  the public SH7724 tables and are not decoded here.
 - Timer channel 5 uses a nominal **32768 Hz** input (32.768 MHz peripheral
   clock divided by 1000); measured 32762 ticks per RTC second.
 - Measured instruction throughput at 49.152 MHz:
@@ -85,7 +85,8 @@ and pointer-based accesses. "Set" means bit value 1 (module stop);
 | 20 | `0x8C04CC5C`, `0x8C0A6C40`, `0x8C0A7518` clear; `0x8C0A70C8`, `0x8C0A71C0`, `0x8C0A7410`, `0x8C0A75D0` set; test in `0x8C04BFF6` | Computed through base `0xA4150014 + 0x24`. These functions also access `0xA4150014` bit8 and other USB/PFC state. |
 | 19, 10 | `0x8C06F6EC`, `0x8C06F700` | Clears both (`0xFFF7FBFF`) and sets both (`0x00080400`). |
 | 19, 14, 13, 6, 5 | `0x8C035104` (called by `0x8C0350D0`) | Sets `0x00086000` (bits 19,14,13) then clears `0x00000060` (bits 6,5) in MSTPCR2; also sets `0x000E2000` (bits 19,18,17,13) in MSTPCR0. |
-| 16 | `0x8C0636C0`, `0x8C0636D0` | Sets (`0x00100000`) and clears (`0xFFFEFFFF`). |
+| 20 | `0x8C0636C0` | Sets bit20 using `OR 0x00100000` (read-modify-write, no poll). |
+| 16 | `0x8C0636D0` | Clears bit16 using `AND 0xFFFEFFFF` (read-modify-write, no poll). |
 | 14 | `0x8C0010CC`, `0x8C0010FE`; blob `0xFD8032FA`, `0xFD80334C` | Boot/init-table paths clear bit14 using the sign-extended word mask `0xBFFF`. Blob helpers also set bit12, clear bit14, write `0xA4600004`, and touch PFC and `0xA4CC009C` registers. |
 | 12 | blob `0xFD8032FA`, `0xFD80334C` | Sets bit12 (`0x1000`) together with clearing bit14. |
 | 11 | `0x8C034F08`, `0x8C034F16` | Sets (`0x0800`) and clears (`0xF7FF` sign-extended). |
@@ -118,8 +119,68 @@ Public SH7724 clock tables assign MSTPCR2 bit29 to MMC, bit26 to ATAPI,
 bit25 to TPU, bit24 to IrDA, bit21 to USB1, bit20 to USB0, bit19 to 2DG,
 bit10 to 2DDMAC, bit9 to SPU, bit6 to JPU, bit5 to VOU and bit2 to VEU0
 (`[DOC]`). DY800 firmware also accesses bits 31, 16, 14, 12 and 11,
-which are unassigned in that public SH7724 table. The R-GPVG clock-gate
-candidate is `MSTPCR2` bit31 (`[HYP]`; see `11-rgpvg-protocol.md`).
+which are unassigned in that public SH7724 table. `MSTPCR2` bit31
+controls the R-GPVG module clock: with bit31 set the live GPU registers
+read zero, and clearing bit31 makes them readable (`[HW]`; see
+`11-rgpvg-protocol.md`).
+
+#### Runtime module-stop and R-GPVG readback `[HW]`
+
+On XD-G4800 hardware (DY800, BIOS/OS 01.00), while `MSTPCR2` read
+`0xD7DFF78C` (bit31 set), `FRQCR=0x0F202203`,
+`MSTPCR0=0x000E3086`, `MSTPCR1=0`, `STBCR=0`, and direct reads matched
+firmware helper `0x8C1724AC` reads for `FRQCR` and `MSTPCR2`. The state
+was unchanged across log-file create/write and screen refresh. In that
+state the live R-GPVG register reads `FE604010`, `FE604014`,
+`FE604018` and `FE604024` all returned zero (both directly and through
+`0x8C1724AC`), while cached driver version `[0x8C6ADF48]=0x10052821`,
+graphics service state `[0x8C603BF0]=3`, `[0x8C6B42E4]=1`,
+`[0x8C6B46C0]=1`, `[0x8C6B42CC]=1`, ISR handler `[0x8C6B42D0]=0x8C26CE40`,
+`[0x8C6B4708]=1` and `[0x8C6B426C]=0xA4150038` remained initialized.
+
+Clearing bit31 with a bounded read-modify-write
+(`0xD7DFF78C -> 0x57DFF78C`) made the live registers readable:
+`FE604010=0x10052821`, `FE604014=0x0000074F`, `FE604018=0x00000000`
+and `FE604024=0x00000047`, with direct and helper reads in agreement.
+`FRQCR` stayed `0x0F202203`. On hardware, clearing bit31 also left the
+cached driver version, graphics service state, guards, allocator,
+event, work-slot and arena state, and `SR`/`VBR` unchanged. Restoring
+bit31 (`0x57DFF78C -> 0xD7DFF78C`) returned the live GPU reads to zero
+and restored `MSTPCR2` exactly. Three consecutive clear/restore cycles in
+one session produced the same live values and poll behavior; `FE604024`
+stayed `0x47` across cycles, and all cached, allocator, event, work-slot,
+arena, and `SR`/`VBR` state remained unchanged. `[HW]`
+
+Across repeated snapshots and display refreshes, raw CPU identity
+fields vary while their invariants hold: `MMUCR` changed raw value on
+every sample (observed values include `0x78009581`, `0x78002D81`,
+`0xA4004981`, `0x7800E181`, `0xE0004581`, `0xE0007981`, `0xE0003D81`,
+`0x18006981` and `0x1800B981`) while `AT` (bit 0) remained set; `SR` kept
+`MD` (bit 30) set and showed a transient low-bit change (`0x40000101` ->
+`0x40000100` -> `0x40000101`) during the blit sequence; `PASCR` kept bit
+31 set; `VBR`, the display pointer, `PVR`, `PRR` and the dispatcher
+literal table stayed constant. Identity checks therefore require
+predicates for `SR`, `PASCR` and `MMUCR` and exact values for the other
+fields. `[HW]`
+
+`FE604024` read `0x47` while the clock was enabled and stayed `0x47`
+across three consecutive enable/restore cycles and the blit run. The init
+sequence clears bits 4..7 and then sets bits 4/5/6 in sequence without a
+final readback; the write sequence does not establish whether bits 4/5
+are self-clearing pulses or persistent bits. `0x70` is not required by
+the observed sequence. `[HW][STATIC]`
+
+### Hardware-verified R-GPVG blit path `[HW]`
+
+With `MSTPCR2` bit31 cleared and the live registers verified
+(`FE604010=0x10052821`, `FE604014=0x0000074F`, `FE604018=0`,
+`FE604024=0x47`), the internal R-GPVG library path performed a pixel-exact
+32x32 RGB565 surface-to-surface blit (destination CRC matched source,
+source unchanged, fresh `S3` completion, `+0xBCC=1`), released and
+destroyed both surfaces, restored allocator/object state and the original
+clock state, and passed post-refresh state/identity checks. The detailed
+surface, credit and packet behavior is in
+[`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 
 ## Display `[HW][STATIC]`
 
@@ -194,7 +255,7 @@ candidate is `MSTPCR2` bit31 (`[HYP]`; see `11-rgpvg-protocol.md`).
   from the main power/board path `0x8C04C1D4` and factory self-refresh tests.
   No documented safe add-in sleep/wake API was identified; direct STBCR
   writes or sleep entry would race OS interrupt, cache, clock and RTC state
-  (`[STATIC]`; hardware behavior unverified `[HYP]`).
+  (`[STATIC]`).
 
 ## Peripheral address map `[STATIC][DOC]`
 
@@ -204,7 +265,7 @@ candidate is `MSTPCR2` bit31 (`[HYP]`; see `11-rgpvg-protocol.md`).
 | `0xA4080000` | INTC IPR/IMR/IMCR | SH7724 layout |
 | `0xA413FEC0` | RTC | 2-byte register spacing |
 | `0xA4150000` | CPG | clocks, module stop and `STBCR` at `+0x20` |
-| `0xA4410000` | serial/SCIF-style transport window | offsets `+0x00..+0x1C` used by the `FD800338` service functions; exact external block identity unresolved `[HYP]` |
+| `0xA4410000` | serial/SCIF-style transport window | offsets `+0x00..+0x1C` used by the `FD800338` service functions; external block identity is not documented |
 | `0xA4470000` | I2C0 | `+00` ICDR0, `+04` ICCR0, `+08` ICSR0, `+0C` ICIC0 |
 | `0xA44A0000` | CMT compare-match timer | SH7724 layout |
 | `0xA44B0000` | KEYSC | key matrix |

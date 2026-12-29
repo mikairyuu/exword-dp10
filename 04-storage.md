@@ -163,8 +163,7 @@ raw sectors were read. `PARTITION_CONFIG` records current access/boot-enable
 settings and does not by itself establish which boot source the device used.
 
 The exact units of the `0xFD803D28`/`0xFD803D2C` geometry pair are not
-independently documented (`[HYP]`); the values above are what the driver
-stores.
+documented; the values above are what the driver stores.
 
 EXT_CSD offsets referenced by the firmware:
 
@@ -424,7 +423,7 @@ The factory `BACKUP.bin` format is **not a full eMMC backup**:
   boot enable/write-protect bits and `ERASE_GROUP_DEF` control partitioning or
   lock state; they are not passive metadata.
 
-### Read-only access and recovery limits `[STATIC][HYP]`
+### Read-only access and recovery limits `[STATIC]`
 
 - The raw read path (`0x8C02AAAA`, and the bounded
   `0x8C0313AC`/`ROM DATA OUT` path) issues no MMC write commands and does not
