@@ -277,6 +277,13 @@ maintains these globals:
   - DATA address inside `[0x8C61F704, 0x8C61F708)`: takes page offset
     `(va - data_base) & 0x001FE000` from the data backing pointer and maps
     through `0x8C09E40A` with `r6=0` (PTEA `0x3620`).
+- Hardware observation `[HW]`: runtime reads of the loader globals gave
+  DATA base `0x74000000` (`0x8C61F704`) and DATA backing `0x8C9D0000`
+  (`0x8C61F70C`). DATA offsets therefore correspond to physical addresses
+  `0x74002060 -> 0x0C9D2060` and `0x74000060 -> 0x0C9D0060`. Descriptors
+  carrying these masked physical addresses passed source/destination
+  validation and completed the GPU path, but CPU/GPU readback mismatched
+  in both directions (`11-rgpvg-protocol.md`, section 5.1.2).
 - These are firmware-internal loaders; the actual `0x70000000`/`0x74000000`
   mappings are created lazily by TLB faults, not by static page tables in the
   image.
@@ -464,6 +471,25 @@ factory-test-only and destructive.
   `0`/`0` to `0x800`/`0x800`; after surface destruction `USED` returned to
   `0` while `MAX` remained `0x800` as the peak, and the list heads returned
   to `0xADD203F0`/`0xADD20C40`.
+- Direct allocator probes with no user surfaces live `[HW]`:
+  requests `0x1000`, `0x4000`, `0x10000`, `0x20000`, `0x30000` and
+  `0x40000` succeeded (`32`-byte alignment); for example `0x40000`
+  returned base `0xD100AB80`. Requests `0x4B000` and `0x50000` failed
+  with `0xFFFFFF06`. The returned bases place the top of the largest
+  free block at `0xD104AB80`, so the idle free region is
+  `0xD1000000..0xD104AB80` (`0x4AB80` bytes) and the upper `0x55480`
+  bytes of the `0xA0000` pool are held by initialized graphics
+  allocations. With a 240x160 surface (`0x12C00`) live, requests through
+  `0x30000` succeeded and `0x40000` failed; with 240x160 and 320x240
+  (`0x25800`) live, requests through `0x10000` succeeded and `0x20000`
+  failed. The `0x4B000` backing store required by a 480x320 RGB565
+  surface exceeds the largest idle free block.
+- The pseudo source descriptor built by `0x8C271340` (selector 61)
+  stores `ptr & 0x5FFFFFFF` in descriptor `+0x1C` (GPU address A) and
+  the unmodified pointer in `+0x20` (CPU row base). For P1/P2 aliases
+  this maps `0x8Cxxxxxx`/`0xACxxxxxx` to the low `0x0Cxxxxxx` masked
+  address; the selector-61 hardware transfer path has not been verified
+  to reach app-RAM or LCD memory from the masked address.
 - `0x8C17207A(size, alignment, unused, out)` is a top-down first-fit
   allocator over the pool. It scans the free list for a block that can
   hold `size` bytes aligned to `alignment`, takes the aligned start from

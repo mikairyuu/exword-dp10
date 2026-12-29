@@ -55,10 +55,18 @@
   `0x8C6B42E8`), but no syscall or `0xFD800xxx` gateway to that API was
   found in this snapshot.
 - Hardware-observed `[HW]`: with the R-GPVG clock enabled, the internal
-  R-GPVG library path performed a 32x32 RGB565 surface-to-surface blit
-  pixel-exactly, produced a fresh S3 completion event, and left the source
-  unchanged; see `11-rgpvg-protocol.md` for the command, register and
-  surface details.
+  R-GPVG library path produced pixel-exact RGB565 surface blits from
+  32x32 through 160x120, direct solid fills, vertical flip via an
+  alternate row-base descriptor, and context matrix/paint state
+  transitions; 200 sustained 160x120 blits with bounded S3 waits and
+  credit refresh after confirmed completion averaged about 712.6 fps.
+  A 32-bit-store CPU 2x nearest-neighbour scaler from 240x160 to 480x320
+  was pixel-exact at about 41.9 fps, and full-screen `sys_refresh` took
+  about 31.1 ms. Hand-built descriptors targeting masked physical
+  framebuffer/add-in RAM addresses validated and completed on the GPU
+  path but did not produce matching CPU readback; see
+  `11-rgpvg-protocol.md` for commands, registers, surface details and
+  negative results.
 - For an add-in, the usable graphics surface without a custom driver is:
   write RGB565 pixels to the framebuffer (`P2 0xACA00000`), then call the
   public syscall dispatcher entry `0x01` with `(r4=-48,r5=0,r6=528,r7=320)`

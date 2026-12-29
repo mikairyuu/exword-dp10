@@ -170,23 +170,49 @@ final readback; the write sequence does not establish whether bits 4/5
 are self-clearing pulses or persistent bits. `0x70` is not required by
 the observed sequence. `[HW][STATIC]`
 
-### Hardware-verified R-GPVG blit path `[HW]`
+### Hardware-verified R-GPVG paths `[HW]`
 
 With `MSTPCR2` bit31 cleared and the live registers verified
 (`FE604010=0x10052821`, `FE604014=0x0000074F`, `FE604018=0`,
-`FE604024=0x47`), the internal R-GPVG library path performed pixel-exact
-RGB565 surface-to-surface blits (destination CRC matched source, source
-unchanged, fresh `S3` completion, `+0xBCC=1`), released and destroyed the
-surfaces, restored allocator/object state and the original clock state,
-and passed post-refresh state/identity checks. Verified selector-65 blit
-sizes were 32x32, 96x96 and 160x120; 160x120 measured about 655 fps
-(12.6 Mpix/s, 1.53 ms per blit) with 4-repeat sustained average about
-659 fps. A 480x320 RGB565 create was rejected by the pool allocator
-(handle 0); selector-79 transform validation/submission succeeded but
-its pixel output did not match the tested scale/rotate patterns, and
-pseudo-descriptor fill/alpha and app-RAM/LCD framebuffer transfers were
-not pixel-verified. Detailed timings, credit costs and negative findings
-are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
+`FE604024=0x47`), the internal R-GPVG library path produced pixel-exact
+RGB565 output in the following operations:
+
+- Selector-65 surface-to-surface blits at 32x32, 96x96 and 160x120
+  (fresh `S3`, `+0xBCC=1`, `COST=0x26`). A sustained run of 50 bursts of
+  four 160x120 blits (200 total) with bounded `S3` wait and software
+  credit reset to `0x104` only after each confirmed completion had zero
+  mismatches and averaged about 712.6 fps (1403 us per blit).
+- Direct solid fill through `0x8C2747BC`: full-surface red/green and a
+  32x32 blue rectangle at `(16,16)` over green were pixel-exact; each
+  fill consumed `0x1A` credit words. With integer parameter
+  `0x1104=0x2001`, a 64x64 fill with `0xFF000080` over green wrote
+  opaque `0xF800` (no alpha blend observed in the direct fill path).
+- Context state: selector 4 stored matrix mode `0x1401` and blend mode
+  `0x2001`; selectors 21/26/23 returned the exact scale(2,2) matrix;
+  selectors 21/28/23 confirmed selector 28 uses degrees; paint selectors
+  51..57 round-tripped a paint handle/colour and managed pattern
+  reference count and active fill slot correctly.
+- A positive-stride descriptor starting at the last source row produced
+  a pixel-exact vertical flip. Drawing a 240x160 source into a 320x240
+  rectangle filled the extra area by source-coordinate clamping/edge
+  extension but did not perform nearest-neighbour scaling.
+- A 32-bit-store CPU 2x nearest-neighbour scaler from 240x160 to
+  480x320 centred on the LCD was pixel-exact at about 41.9 fps
+  (23.9 ms/frame); a full-screen `sys_refresh` took 31.1 ms and
+  returned `1`.
+
+Cleanup released and destroyed surfaces, left pool `USED=0`
+(`MAX=0x38400`) and object allocator current `0xF040`/peak `0xF1D0`,
+restored `MSTPCR2` `0x57DFF78C -> 0xD7DFF78C` with live GPU reads zero
+and post-restore state delta 0, and passed identity predicates. A
+480x320 RGB565 create was rejected because the largest idle free pool
+block is `0x4AB80` bytes (`< 0x4B000`). Hand-built physical-address
+descriptors for the LCD framebuffer and add-in DATA validated and
+completed the GPU path but did not produce matching CPU/GPU readback;
+selector-79 colour-matrix pixel output and the unbounded-wait
+`0x270FAA` paint-fill path remain pixel-unverified. Detailed timings,
+credit costs and negative findings are in
+[`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 
 ## Display `[HW][STATIC]`
 
