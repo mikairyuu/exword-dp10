@@ -438,11 +438,20 @@ Main function-table entries (index/offset from `0x8C178FC8`):
 | `0xFE920000` | VEU (video engine unit) | referenced by driver code `0x8C0AD58C..0x8C0AF92C` |
 | `0xFE930000` | BEU (blend engine unit) | referenced by `0x8C0AA7CC..0x8C0AC668`; sub-apertures `0xFE931000`, `0xFE932000` |
 | `0xFE940000` | LCDC side A | LCDC driver; side B mirror `0xFE941000` |
+| `0xFEA00010..0x001FC` | 2D-DMAC | CHSTCLR/CHPRI/CHnCTRL/CHnSWAP/CHnSAR/CHnDAR/CHnDPXL/CHnSFMT/CHnDFMT/CHnSARE/CHnDARE/CHnDPXLE; firmware drivers reference CH0 registers at `0x8C006BEE` and `0x8C007F7E` |
 | `0xFE980000`, `0xFE990000` | JPU (JPEG processing unit) | referenced from `0x8C2AF8B0` and related code |
 | `0xFE960000` | VOU (video output unit) | public SH7724 address `[DOC]`; no literal reference found in snapshot `[STATIC]` |
 | `0xFFE80000` | 2DG (public SH7734 address) | no reference in snapshot `[STATIC]` |
 
-The VEU/BEU code accesses `0xFE920000` and `0xFE930000` directly; these
+- 2D-DMAC presence `[STATIC][DOC]`: firmware routines `0x8C006BEE`
+  (with clock wrappers `0x8C006BB0`/`0x8C006BCC`) and `0x8C007F7E`
+  program CH0 registers `0xFEA00014/20/80..0x90` for RGB565 rectangle
+  copies with `SFMT=DFMT=0x04200003` (line width 1056 bytes, packed
+  format 3) and poll `CH0CTRL.DMAEN`. The SH7724 manual (section 42)
+  documents eight channels, RGB-format conversion, `CHnCTRL.MX`/`MY`
+  simple 2x magnification in X/Y, and `CHnDPXL`/`SFMT`/`DFMT` stride
+  fields. Hardware verification of the 2x path is pending.
+- The VEU/BEU code accesses `0xFE920000` and `0xFE930000` directly; these
 are image/video processing engines separate from the LCDC/UI path and the
 GPVG command stream. The public SH7724 manual gives their register maps
 (`VEU0`/`VEU1` at `0xFE920000`/`0xFE924000`, `BEU0`/`BEU1` at
