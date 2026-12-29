@@ -174,13 +174,19 @@ the observed sequence. `[HW][STATIC]`
 
 With `MSTPCR2` bit31 cleared and the live registers verified
 (`FE604010=0x10052821`, `FE604014=0x0000074F`, `FE604018=0`,
-`FE604024=0x47`), the internal R-GPVG library path performed a pixel-exact
-32x32 RGB565 surface-to-surface blit (destination CRC matched source,
-source unchanged, fresh `S3` completion, `+0xBCC=1`), released and
-destroyed both surfaces, restored allocator/object state and the original
-clock state, and passed post-refresh state/identity checks. The detailed
-surface, credit and packet behavior is in
-[`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
+`FE604024=0x47`), the internal R-GPVG library path performed pixel-exact
+RGB565 surface-to-surface blits (destination CRC matched source, source
+unchanged, fresh `S3` completion, `+0xBCC=1`), released and destroyed the
+surfaces, restored allocator/object state and the original clock state,
+and passed post-refresh state/identity checks. Verified selector-65 blit
+sizes were 32x32, 96x96 and 160x120; 160x120 measured about 655 fps
+(12.6 Mpix/s, 1.53 ms per blit) with 4-repeat sustained average about
+659 fps. A 480x320 RGB565 create was rejected by the pool allocator
+(handle 0); selector-79 transform validation/submission succeeded but
+its pixel output did not match the tested scale/rotate patterns, and
+pseudo-descriptor fill/alpha and app-RAM/LCD framebuffer transfers were
+not pixel-verified. Detailed timings, credit costs and negative findings
+are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 
 ## Display `[HW][STATIC]`
 

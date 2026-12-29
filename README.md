@@ -33,7 +33,7 @@ addresses, table locations and service implementations.
 
 Section headings and individual statements carry these labels. The notes
 contain observed and statically established architecture information;
-every entry states what is observed or derived, not hypotheses. Cross-model
+every entry states what is observed or derived. Cross-model
 documentation is marked `[DOC]` and is not presented as a measurement of
 XD-G4800.
 

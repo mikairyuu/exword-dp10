@@ -919,6 +919,90 @@ the descriptor and ownership model above:
   remained `1`. Bounded restore of `MSTPCR2` bit31 (`0x57DFF78C` ->
   `0xD7DFF78C`) returned live reads to zero; post-restore refresh and
   state comparisons matched.
+- Large-surface allocation limit `[HW]`: a 240x160 RGB565 create
+  (`format=3`, `quality=1`) succeeded and allocated a `0x12C00`-byte
+  backing store at `0xD1037F80`. A following 480x320 RGB565 create
+  (307200-byte backing store) returned handle `0` without consuming
+  packet credit (`0x1A3` unchanged); the 32-byte-aligned pool allocator
+  rejected the request. A 240x160 + 320x240 pair (`0x12C00` +
+  `0x25800` bytes) is within the observed working range, so the
+  240x160 -> 480x320 target surface cannot be allocated in this runtime
+  configuration through the standard create API.
+
+- Two-surface 240x160 + 320x240 RGB565 hardware measurement `[HW]`:
+  the 240x160 create returned handle `0x10000001` with `0x12C00`
+  backing at `0xD1037F80`; the 320x240 create returned handle
+  `0x10000002` with `0x25800` backing at `0xD1012780`. Pool `USED` was
+  `0x38400` (`MAX=0x38400`) while both surfaces were live. Both
+  surfaces were released from the active list and destroyed; final pool
+  `USED=0`, `MAX=0x38400`, object-allocator current `0xF040`, peak
+  `0xF108`, and restore of `MSTPCR2` bit31 returned `D7DFF78C` with
+  post-restore `FLAGS=0000 DIFF=00`. Signature checks passed `60/60`
+  and both measurement phases ended with `RESULT OK`.
+
+- Verified RGB565 blit throughput `[HW]`: selector 65 opaque unscaled
+  blits copy pixel-exactly (mismatch 0, expected CRCs) at 32x32
+  (`CRC=0x8AD44D6F`), 96x96 (`CRC=0x1F1F629D`) and 160x120
+  (`CRC=0xFBC4BD8F`). Each blit consumed `0x26` software FIFO credit
+  words (`0x169 -> 0x143 -> 0x11D -> 0xF7` across the three sizes),
+  set `+0xBCC=1`, and raised a fresh `S3` after the zero-word fence.
+  A fourth-phase repeat set of 160x120 blits (`SUS1`..`SUS4`) preserved
+  the same CRC and zero mismatches.
+
+| Operation | Pixels | Submission (`SUB`) | Completion wait (`WT`) | Total | Throughput |
+|---|---:|---:|---:|---:|---:|
+| GPU 32x32 blit | 1024 | 7 ticks | 3 ticks | 10 ticks / 305 us | 3276.8 fps |
+| GPU 96x96 blit | 9216 | 5 ticks | 21 ticks | 26 ticks / 793 us | 1260.3 fps |
+| GPU 160x120 blit | 19200 | 5 ticks | 45 ticks | 50 ticks / 1526 us | 655.4 fps |
+| GPU 160x120 sustained (4x avg) | 19200 | ~5 ticks | ~44.75 ticks | 49.75 ticks / 1518 us | 658.7 fps |
+| CPU 240x160 copy (64x) | 38400 | — | — | 8788 us/frame | 113.8 fps |
+| CPU 320x240 fill (16x) | 76800 | — | — | 3307 us/frame | 302.4 fps |
+| CPU 240x160->320x240 nearest scale (8x) | 76800 | — | — | 56019 us/frame | 17.9 fps |
+| CPU 64x64 rotate (64x) | 4096 | — | — | 1788 us/frame | 559.2 fps |
+
+  Timer is TMU5 at nominal 32768 Hz (30.52 us/tick). Per-pixel
+  throughput at 160x120 is about 12.6 Mpix/s (~2.9x the measured
+  240x160 CPU copy rate of 4.37 Mpix/s); 32x32 is dominated by
+  submission overhead (`SUB=7` ticks, total 305 us). Submission and
+  wait are logged separately and CPU is idle during the wait loop
+  except for event polling.
+
+- Solid-fill and alpha-fill observation `[HW]`: a direct call to
+  `0x8C273CF6` using a 9-word colour pseudo-descriptor passed both
+  descriptor validators (`D=1`, `S=1`) and completed on the GPU path
+  (`S3` fresh, `COST=0x26`, `BCC=1`, `S1=0x40`) for `0xFFFF0000`
+  opaque red. The 320x240 destination was not a uniform fill
+  (`MISM=0x12BB5`, `CRC=0xD1CA8F00`, samples `0xA629` and `0xD07B`).
+  The phase-1 log contains no alpha-fill record; no solid-fill or
+  alpha-blend pixel result was established by this pseudo-descriptor
+  path. The normal fill entry path through `0x8C270FAA`/`0x8C26F2..`
+  remains the documented library path and was not exercised by the
+  bounded wrapper-free measurement.
+
+- Selector 79 transform observation `[HW]`: two normalized 20-float corner
+  blocks (validation result `0`) were accepted by `0x8C278174` and
+  completed on the GPU path with `RC=0`, fresh `S3`, `BCC=1`, and
+  `COST=0xAE` packet words each (`0x18F -> 0xE1 -> 0x33`). Output
+  pixels did not match the intended nearest-neighbour scale or
+  90-degree rotate: scale `MIS=0x95FE` of 76800 pixels, `CRC=0xCCF52A9C`,
+  corner samples `0xFFFF`/`0x21FC`; rotate `MIS=0x95FF` of 38400 pixels,
+  `CRC=0x3D641FE7`, corner samples `0xFFFF`/`0x9184`. The 20-float
+  transform block layout and scale/rotate geometry are therefore not
+  verified, although the bounded selector-79 submission/credit path is.
+
+- App-RAM/LCD framebuffer GPU observation `[HW]`: 64x64 RGB565 descriptors
+  over add-in BSS (`0x74000060`, stride `-128`) and the LCD framebuffer
+  (`0xACA00000`, row0 `base+63*1056`, stride `-1056`) both validated
+  (`1`). One direct 64x64 transfer from the app descriptor to the LCD
+  descriptor completed with fresh `S3`, `COST=0x26`, `BCC=1`, but
+  readback mismatched all 4096 pixels (`MIS=0x1000`, `PX=0x0000`).
+  The measured readback did not match the expected pattern for either
+  the app-RAM source or the LCD framebuffer target; the public path
+  remains CPU writes to the framebuffer plus syscall `0x01`.
+
+- Polygon/path rendering `[HW]`: not exercised by the hardware
+  measurements; selector table entries `72..78` and the path builders
+  are statically identified only.
 
 ### 5.2 Format normalization and pixel operations
 
@@ -989,6 +1073,102 @@ the descriptor and ownership model above:
 The high-level dispatcher entries (`0x8C273CF6`, `0x8C270FAA`,
 `0x8C281A56`, `0x8C281DEE`) are identified by their observable packet
 sequences and descriptor fields.
+
+### 5.3.1 Selector API table `[STATIC]`
+
+The public-style graphics API table at `0x8C299ED0` has 98 pointer entries
+(indices `0..97`) through `0x8C299EBC`, each pointing to a small wrapper in
+`0x8C276254..0x8C276B54`. Each wrapper unpacks an argument block in `r4`
+and tail-calls or calls an internal implementation. Verified entries used
+by hardware/static observations or relevant to rendering:
+
+| Index | Wrapper | Target | Observed ABI / role |
+|---:|---:|---:|---|
+| `51` | `0x8C27668A` | `0x8C272BC0` | Gets context `0x30A1`, allocates a state/colour object and returns its pointer; error path calls `0x8C26C328(ctx, 0x1002)`. |
+| `52` | `0x8C276690` | `0x8C272C06` | Takes one handle; adjusts its reference/list linkage and releases it through `0x8C272612`. |
+| `53` | `0x8C27669E` | `0x8C272C42` | Takes `{handle, mask}`; mask selects active fill/bit-1 and stroke/bit-2 references, validates mask `1..3`, updates context pointers `+0xB80`/`+0xB84`. |
+| `54` | `0x8C2766AE` | `0x8C272D3E` | Takes one selector value (`1`/`2`/`3`); clears or clears/releases active context colour references at `+0xB80`/`+0xB84`. |
+| `55` | `0x8C2766B4` | `0x8C272D8C` | Takes `{state_handle, rgba_word}`; stores the raw word at state `+0x20` and four normalized floats at `+0x24..+0x30` (byte order R, G, B, A from the packed word). |
+| `56` | `0x8C2766C4` | `0x8C272E22` | Takes one handle; clears/releases the active pattern/state field at context offset `+0xBC`. |
+| `57` | `0x8C2766CA` | `0x8C272E4A` | Takes `{state_handle, pattern_handle}`; stores the pattern object at state `+0xBC`, with reference adjustments on replacement/clear. |
+| `58` | `0x8C2766DA` | `0x8C2710EA` | Create RGB565 surface: `{format, width, height, quality}`; returns handle `0` or `0x10000000 + generation`. |
+| `59` | `0x8C2766E6` | `0x8C271256` | Destroy surface: `{handle}`; wrapper returns `0`. |
+| `60` | `0x8C2766F4` | `0x8C271296` | Five arguments; clips a rectangle against a surface and calls `0x8C2747BC(ctx, surface_desc, rect, origin, 0)`. |
+| `61` | `0x8C27670E` | `0x8C271340` | Eight arguments `{dst_handle, colour_word, stride_or_mode, format, x, y, w, h}`; builds a stack pseudo source descriptor (`format`, `bpp`, `w`, `h`, `+0x14=stride_or_mode`, `+0x1C/+0x20=colour_word`, `+0x18` sign flag) and calls `0x273CF6(ctx, dst_desc, pseudo_src, rect, 0, 0, 0)` inside `0x8C26DB8E`/`0x8C26DC38` ... `0x8C26DB50`. |
+| `62` | `0x8C276734` | `0x8C27152C` | Eight arguments with the same pseudo source descriptor shape; clipped variant calling `0x273CF6` inside the same lock/synchronization wrappers. |
+| `63` | `0x8C27675A` | `0x8C271724` | Five arguments; computes a sub-view/offset view descriptor using `bpp` and stride. |
+| `64` | `0x8C276774` | `0x8C27185C` | One handle; dispatcher path to bitmap view/draw helper. |
+| `65` | `0x8C27677A` | `0x8C2718BC` | Opaque unscaled blit: `{dst_handle,dst_x,dst_y,src_handle,src_x,src_y,w,h,reserved}`; calls `0x273CF6` directly without the `0x8C26DB50` wrapper. |
+| `66` | `0x8C2767A4` | `0x8C271A5C` | One surface handle; obtains context colour/state and calls `0x8C270FAA` fill/list path. |
+| `67` | `0x8C2767B2` | `0x8C271ADC` | Seven arguments; validates destination handle, clips, and calls draw helper `0x8C273CF6` or equivalent via context pointers. |
+| `68` | `0x8C2767D4` | `0x8C271C36` | Seven arguments; validates a paint/colour handle and destination handle, clips and calls render helper. |
+| `69` | `0x8C2767F6` | `0x8C271DD8` | Seven arguments; similar rectangle/colour draw variant. |
+| `70` | `0x8C276818` | `0x8C271F46` | Seven arguments; similar masked/colour rectangle draw variant. |
+| `71` | `0x8C27683A` | `0x8C27210E` | Six arguments `{x, y, x2, y2, w, h}`; clips and calls context rectangle helper `0x8C272250`. |
+| `72` | `0x8C276858` | `0x8C279460` | One argument; path/geometry entry in `0x8C279xxx` family. |
+| `73` | `0x8C27685E` | `0x8C2794B8` | One handle; looks up path object and adjusts stored field `+8` by `-0x10000000`. |
+| `74` | `0x8C27686C` | `0x8C2794FC` | Six arguments; path coordinate/command append with optional paint handle `param_3`. |
+| `75` | `0x8C276914` | `0x8C27957C` | Five arguments; path append variant without paint. |
+| `76` | `0x8C27692E` | `0x8C27961C` | Two handles; removes/clears a path segment record. |
+| `77` | `0x8C27693E` | `0x8C2796B2` | Four arguments; sets/updates path transform or stroke parameter using context float state `+0x48/+0x4C`. |
+| `78` | `0x8C276952` | `0x8C2797D0` | Six arguments; path tessellation/transform entry producing point records. |
+| `79` | `0x8C276974` | `0x8C278174` | Three arguments `{dst_handle, src_handle, transform_ptr}`; looks up both handles, checks format compatibility, accepts a non-null 4-byte-aligned pointer, validates/copies 20 32-bit entries via `0x8C2777CC` into context `+0xCEC`, converts them to 20 half-float entries, and submits the transformed image draw path. |
+| `80` | `0x8C276986` | `0x8C27858E` | Nine arguments including floating values (`fr4/fr5`) and a mode in `0x1D00..0x1D03`; orientation/filtered image draw path. |
+| `81` | `0x8C2769B4` | `0x8C278698` | Image draw variant with floating parameters. |
+| `82` | `0x8C2769E6` | `0x8C2787C8` | Image draw variant with two floating parameters. |
+| `83` | `0x8C276A00` | `0x8C2788BE` | Gradient/LUT surface draw path. |
+| `84` | `0x8C276A26` | `0x8C278CB2` | Masked/alpha-table draw path. |
+| `85` | `0x8C276A44` | `0x8C26C436` | Lifecycle/query entry. |
+| `86` | `0x8C276A4C` | `0x8C26C5CA` | Lifecycle/query entry. |
+| `87` | `0x8C276A60` | `0x8C272264` | One argument; context helper. |
+| `88` | `0x8C276A66` | `0x8C26C6E8` | Lifecycle/teardown entry. |
+| `89` | `0x8C276A6E` | `0x8C26E000` | Context/state entry. |
+| `90..97` | `0x8C276A7C..0x8C276B2E` | `0x8C28E238..0x8C28EB00` | Additional high-level rendering/state wrappers. |
+
+Entry `61` constructs a colour source descriptor at stack offsets `+0..+0x20`
+and passes it to the same `0x8C273CF6` dispatcher used by blit entry
+`65`. Both `0x8C26ED74` (destination) and `0x8C26ED50` (source) must pass
+before the distinct-descriptor branch at `0x8C273EEA` reaches the GPU path:
+bitwise alignment requires `(src+0x20)&0x1F == 0` and
+`(src+0x14)` 32-byte aligned and in `(-0x2001,0x2001)`. Otherwise the
+dispatcher takes the `0x8C274026` fallback path. The high-level wrappers
+`61`, `62`, `66` and `67..71` enter `0x8C26DB8E`/`0x8C26DB50`, whose
+`0x8C26CFC4` helper waits on `S3` without a timeout; a bounded caller must
+account for that wrapper wait before using these selectors.
+
+Entry `79` (`0x8C278174`) loads two object handles from `r4` (destination)
+and `r5` (source), requires `r6` to be non-null and 4-byte aligned, and
+takes a 20-float transform block in five groups of four entries. It
+copies the 20 words into context `+0xCEC` (`0x8C27F3C4`), validates them
+through `0x8C2777CC` against the half-float maximum `65504.0` (returned
+by `0x8C27F4C2`) and `+/-32.0`, converts all 20 entries to 16-bit
+half-floats through `0x8C27F466`, and stores them after the source block
+at context `+0xCEC+80`. The 20 half-floats are passed to `0x8C26FF9C` as
+five groups of four (`0x8C27BD1E` -> five `0x8C27BB80(..., 3..7, 0x1D)`
+blocks). `0x8C278174` also rejects source/destination object pairs that
+fail `0x8C277708` and requires destination descriptor validation through
+`0x8C26ED74`.
+
+When descriptor validation succeeds and the transform validation result
+is not `2`, `0x8C278174` takes the GPU path directly: `0x8C2733CC`
+clips the source rectangle against the destination descriptor,
+`0x8C2752CA` adds destination then source to the active list,
+`0x8C26DAA2` starts submission, `0x8C26FF9C` emits the transformed-image
+packets, `0x8C26F012` emits the coordinate/rectangle packet, and
+`0x8C26DAE2` signals completion; it sets context `+0xBCC = 1` and does
+not enter `0x8C26DB8E`/`0x8C26DB50`. The `0x8C26DB8E`/`0x8C26DB50`
+unbounded waits occur only in the CPU row-fallback branch (validation
+result `2` or failed descriptor validation). The fallback converts the
+first 16 coefficients to fixed 8.8 integers by multiplying by `256.0`
+and the last four by `65280.0`, then performs per-row copies. It does not
+use the `0x8C270FAA` fill path.
+
+Hardware confirmation `[HW]`: the bounded selector-79 submission path
+(no `0x8C26DB8E`/`0x8C26DB50`) executed RGB565 transform submissions
+on the 240x160/320x240 surface pair with fresh `S3` and packet-credit
+accounting. The verified normalized-block result is in section 5.1.1:
+validation returned `0`, each call consumed `0xAE` credit words, and
+output did not match the tested scale/rotate expected patterns.
 
 ### 5.4 Fill/blit/scale/rotate/alpha/path flow summary
 
