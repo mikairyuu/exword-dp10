@@ -1071,9 +1071,46 @@ the descriptor and ownership model above:
   error word 0). The LCD framebuffer CRC over 480x320 was unchanged
   before and after both draws (`0x68902AF9`), and an independently
   created 320x240 destination surface stayed untouched (`0` changed
-  pixels). The context target is therefore the 448x224 P3 surface, and
-  filling a 480x320 target/presenting to the LCD requires another
-  destination or presentation step.
+  pixels). The default context target is therefore the 448x224 P3
+  surface. Its descriptor can be repointed to another P3 rectangle (next
+  bullet), and direct LCDC presentation from a P3 buffer with a 480-pixel
+  stride was hardware-verified; a full 480x320 contiguous P3 buffer
+  still exceeds the idle free block by `0x480` bytes.
+- Context target redirection and direct LCDC presentation `[HW]`:
+  `0x8C26BD6C(ctx, view)` copies a 32-word view into `ctx+0xB88`:
+  view `+0x04` format to `+0x04`, `+0x08` width to `+0x0C`, `+0x0C`
+  height to `+0x10`, `+0x10` flag to `+0x18`, `+0x18` bpp to `+0x08`,
+  `+0x1C`/`+0x20` address bases to `+0x1C`/`+0x20`, and `+0x28` stride
+  to `+0x14`. A flag value of `1` runs `0x8C26C334`, adding
+  `(height-1)*stride` to both address fields and negating stride; view
+  `+0x64`/`+0x68` are copied to `ctx+0xA58`/`ctx+0xA5C`, and a zero
+  `+0x68` skips the temporary-view/clear path. Return bit0 reports a
+  width/height change and bit1 a format change.
+  A crafted view (format 3, 16 bpp, 480x32, positive stride 960, base
+  `0xD1000000`, flag 1) produced target fields F=3, BPP=0x10, W=0x1E0,
+  H=0x20, ST=-0x3C0, A=`0xD1007440`, FL=1; setting `ctx+0xBB4/+0xBB8`
+  to 480/32 and drawing the 240x160 source with selector 66 scale(2,2)
+  matched `pat_pixel(x>>1, y>>1)` over all `0x3C00` pixels (`MIS=0`,
+  P00=0xA5C3, P10=0xE3C4, PL=0x2364) using the normalized layout
+  `p16[(31-y)*480+x]`. Restoring the saved 13 descriptor words and
+  `ctx+0xA58/+0xA5C` restored the default 448x224 target.
+  Direct LCDC config through `0x8C03D260(0,0,&cfg,0)` with address
+  `0xD1000000`, stride 480 pixels, w=480, h=32, format `0x0302` and
+  callback `0x8C03FC60` returned 0, completed one-shot
+  (`0x8C604DEC=1`), and programmed `MLDMLSR=0x3C0` (960 bytes),
+  confirming the custom 480-pixel stride. A following 528x320 config to
+  the LCD framebuffer (`0x0CA00000`) returned 0 and restored
+  `MLS=0x420`, `HC=0x00420047`, `VL=0x01400158` within `0x20E` ticks
+  (about 16.0 ms; the 480x32 update took `0x60` ticks, about 2.9 ms).
+- External image-draw target check `[HW]`: using the same crafted target
+  view, a 64x64 selector-66 destination was pointed at the LCD
+  framebuffer tile aliases (physical `0x0CA423A0`, P1 `0x8CA423A0`, P2
+  `0xACA423A0`) and the add-in BSS tile aliases (physical `0x0C9D2060`,
+  P1 `0x8C9D2060`, P2 `0xAC9D2060`, virtual `0x74002060`). After drawing
+  the 240x160 identity source, all `0x1000` pixels in each destination
+  region remained the `0x1234` sentinel (`CH=0`, `MF=MU=0x1000`, no
+  error). Selector-66 image draw therefore did not write through any
+  tested external alias; its verified writable target is P3 pool memory.
 - Descriptor stride observation `[HW]`: a 240x160 RGB565 descriptor
   whose row base pointed at the last source row and whose stride was
   `+480` (the created surface's own descriptor has stride `-480`)
@@ -1477,11 +1514,14 @@ geometric transform.
   and GPU can use the same numeric address without cache maintenance.
   No explicit SH-4A cache-invalidate, writeback or `ocbi` instruction was
   found in the GPU code, allocator, or FIFO kick sequence. The observed
-  GPU target is the P3 uncached pool; no firmware path was found that
-  uses cached P1/P2 aliases or add-in RAM as a GPU surface. Hand-built
-  descriptors with masked physical addresses over the LCD framebuffer
-  or add-in DATA pass the validators and complete the GPU path, but
-  CPU/GPU readback did not match in either direction (`5.1.2`).
+  writable GPU target is the P3 uncached pool: redirecting the
+  selector-66 context target to LCD framebuffer or add-in BSS aliases
+  left every tested pixel unchanged (`5.1.2`), and hand-built
+  descriptors with masked physical addresses over the LCD framebuffer or
+  add-in DATA passed validation but failed CPU/GPU readback. Within P3,
+  the context target descriptor can be repointed to a custom rectangle;
+  direct LCDC presentation from P3 with a 480-pixel stride is
+  hardware-verified (`5.1.2`).
 
 ### 5.6 Additional rendering API findings and verification state `[STATIC]`
 
@@ -1553,14 +1593,18 @@ geometric transform.
   up to 200 sustained operations with explicit credit reset after
   confirmed `S3`, normal-mode selector-66 image draw and 2x
   nearest-neighbour image scaling into the context 448x224 target
-  (`0x270FAA`/`0x26F0B2`), pixel-exact CPU 2x nearest-neighbour scaling
-  and full-screen refresh timing are hardware-verified (`5.1.2`). Still
-  not hardware-verified: non-normal image/paint modes through
-  `0x270FAA`/`0x26F0B2` (`0x1B00..0x1B03` fill-state paint branches);
-  selector 79 colour-matrix pixel output; coherent GPU/CPU access to
-  app RAM or the LCD framebuffer through masked physical addresses; and
-  presentation from the context target to the 480x320 LCD framebuffer
-  (the unscaled direct draw path does not scale, `5.1.2`).
+  (`0x270FAA`/`0x26F0B2`), redirecting the context target to a verified
+  480x32 P3 slice with scale(2,2), direct LCDC one-shot presentation
+  with a 480-pixel stride and restoration of the 528x320 LCD framebuffer
+  config, pixel-exact CPU 2x nearest-neighbour scaling and full-screen
+  refresh timing are hardware-verified (`5.1.2`). Selector-66 target
+  writes to tested LCD framebuffer and add-in BSS aliases left all
+  pixels unchanged. Still not hardware-verified: non-normal image/paint
+  modes through `0x270FAA`/`0x26F0B2` (`0x1B00..0x1B03` fill-state
+  paint branches); selector 79 colour-matrix pixel output; coherent
+  GPU/CPU access to app RAM or the LCD framebuffer through masked
+  physical addresses; and a full 480x320 target plus sustained
+  frame-rate timing.
 
 ## 6. Capability audit and negative findings `[STATIC][SDK][DOC]`
 

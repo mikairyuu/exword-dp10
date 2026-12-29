@@ -484,6 +484,16 @@ factory-test-only and destructive.
   (`0x25800`) live, requests through `0x10000` succeeded and `0x20000`
   failed. The `0x4B000` backing store required by a 480x320 RGB565
   surface exceeds the largest idle free block.
+- Runtime P3 allocator list snapshot `[HW]`: with the 240x160 and 320x240
+  probe surfaces live, the free list had `D1000000..D1012780`
+  (`0x12780`). The allocated list was `D1012780` (`0x25800`, 320x240
+  surface), `D1037F80` (`0x12C00`, 240x160 surface), `D104AB80`
+  (`0x1000`), `D104BB80` (`0x1000`), `D104CB80` (`0x31000`, default
+  448x224 context target backing), `D107DB80` (`0x4000`), `D1081B80`
+  (`0x60`), `D1081BE0` (`0x2420`), `D1084000` (`0xE000`) and `D1092000`
+  (`0xE000`). The two `0x1000` blocks at `0xD104AB80..0xD104CB80` are
+  separate live allocations, not free space (all words nonzero), and
+  form the `0x2000` gap below the default target backing.
 - The pseudo source descriptor built by `0x8C271340` (selector 61)
   stores `ptr & 0x5FFFFFFF` in descriptor `+0x1C` (GPU address A) and
   the unmodified pointer in `+0x20` (CPU row base). For P1/P2 aliases

@@ -63,14 +63,19 @@
   Selector-66 image draw (`0x270FAA`) was pixel-exact in normal image
   mode and produced pixel-exact nearest-neighbour scale(2,2) output into
   the context's embedded 448x224 RGB565 P3 target (`ctx+0xB88`); the LCD
-  framebuffer remained unchanged. A 32-bit-store CPU 2x
-  nearest-neighbour scaler from 240x160 to 480x320 was pixel-exact at
-  about 41.9 fps, and full-screen `sys_refresh` took about 31.1 ms.
-  Hand-built descriptors targeting masked physical
-  framebuffer/add-in RAM addresses validated and completed on the GPU
-  path but did not produce matching CPU readback; see
-  `11-rgpvg-protocol.md` for commands, registers, surface details and
-  negative results.
+  framebuffer remained unchanged. The context target was redirected to
+  a 480x32 P3 slice and scale(2,2) filled all `0x3C00` pixels
+  pixel-exactly; direct LCDC config with 480-pixel stride programmed
+  `MLDMLSR=0x3C0`, completed the one-shot update, and a subsequent
+  528x320 config restored the normal LCD framebuffer/timing. Redirecting
+  the selector-66 target to LCD framebuffer or add-in BSS aliases left
+  all tested pixels unchanged. A 32-bit-store CPU 2x nearest-neighbour
+  scaler from 240x160 to 480x320 was pixel-exact at about 41.9 fps, and
+  full-screen `sys_refresh` took about 31.1 ms. Hand-built descriptors
+  targeting masked physical framebuffer/add-in RAM addresses validated
+  and completed on other GPU paths but did not produce matching CPU
+  readback; see `11-rgpvg-protocol.md` for commands, registers, surface
+  details and negative results.
 - For an add-in, the usable graphics surface without a custom driver is:
   write RGB565 pixels to the framebuffer (`P2 0xACA00000`), then call the
   public syscall dispatcher entry `0x01` with `(r4=-48,r5=0,r6=528,r7=320)`

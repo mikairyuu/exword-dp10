@@ -205,6 +205,17 @@ RGB565 output in the following operations:
   framebuffer and a separately created destination surface were unchanged,
   confirming the context target is the embedded 448x224 surface rather
   than the LCD.
+- The context target descriptor was temporarily redirected to a 480x32
+  P3 slice at `0xD1000000`; selector 66 with scale(2,2) filled all
+  `0x3C00` pixels pixel-exactly (`MIS=0`) with target stride `-0x3C0`
+  and row base `0xD1007440`. A direct LCDC config submission
+  (`0x8C03D260`) with 480-pixel stride (`MLDMLSR=0x3C0`) and 480x32
+  dimensions completed one-shot (`0x8C604DEC=1`, `0x60` ticks), and a
+  subsequent 528x320 LCD-framebuffer config restored the normal
+  528x320 timing (`0x20E` ticks, about 16 ms). Redirecting the
+  selector-66 target to LCD framebuffer or add-in BSS aliases left all
+  tested pixels unchanged, so the verified writable image-draw target
+  remains P3.
 - A 32-bit-store CPU 2x nearest-neighbour scaler from 240x160 to
   480x320 centred on the LCD was pixel-exact at about 41.9 fps
   (23.9 ms/frame); a full-screen `sys_refresh` took 31.1 ms and
@@ -219,9 +230,9 @@ block is `0x4AB80` bytes (`< 0x4B000`). Hand-built physical-address
 descriptors for the LCD framebuffer and add-in DATA validated and
 completed the GPU path but did not produce matching CPU/GPU readback;
 selector-79 colour-matrix pixel output and the non-normal paint modes of
-`0x270FAA` remain pixel-unverified (normal-mode image draw and 2x
-scaling are verified above). Detailed timings,
-credit costs and negative findings are in
+`0x270FAA` remain pixel-unverified (normal-mode image draw, 2x scaling,
+P3 target redirect and direct LCDC 480-stride scanout are verified
+above). Detailed timings, credit costs and negative findings are in
 [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 
 ## Display `[HW][STATIC]`
