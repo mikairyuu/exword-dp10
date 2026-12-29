@@ -196,6 +196,15 @@ RGB565 output in the following operations:
   a pixel-exact vertical flip. Drawing a 240x160 source into a 320x240
   rectangle filled the extra area by source-coordinate clamping/edge
   extension but did not perform nearest-neighbour scaling.
+- Selector-66 (`0x271A5C`) image draw was pixel-exact in normal image
+  mode: drawing a 240x160 RGB565 pattern to the context's embedded
+  448x224 P3 target (`ctx+0xB88`, backing span
+  `0xD104CB80..0xD107DB80`) matched the source (`MIS=0`), and applying
+  image matrix scale(2,2) produced pixel-exact nearest-neighbour 2x
+  output over the target's 448x224 clipped viewport (`MIS=0`). The LCD
+  framebuffer and a separately created destination surface were unchanged,
+  confirming the context target is the embedded 448x224 surface rather
+  than the LCD.
 - A 32-bit-store CPU 2x nearest-neighbour scaler from 240x160 to
   480x320 centred on the LCD was pixel-exact at about 41.9 fps
   (23.9 ms/frame); a full-screen `sys_refresh` took 31.1 ms and
@@ -209,8 +218,9 @@ and post-restore state delta 0, and passed identity predicates. A
 block is `0x4AB80` bytes (`< 0x4B000`). Hand-built physical-address
 descriptors for the LCD framebuffer and add-in DATA validated and
 completed the GPU path but did not produce matching CPU/GPU readback;
-selector-79 colour-matrix pixel output and the unbounded-wait
-`0x270FAA` paint-fill path remain pixel-unverified. Detailed timings,
+selector-79 colour-matrix pixel output and the non-normal paint modes of
+`0x270FAA` remain pixel-unverified (normal-mode image draw and 2x
+scaling are verified above). Detailed timings,
 credit costs and negative findings are in
 [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 

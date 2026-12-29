@@ -60,9 +60,13 @@
   alternate row-base descriptor, and context matrix/paint state
   transitions; 200 sustained 160x120 blits with bounded S3 waits and
   credit refresh after confirmed completion averaged about 712.6 fps.
-  A 32-bit-store CPU 2x nearest-neighbour scaler from 240x160 to 480x320
-  was pixel-exact at about 41.9 fps, and full-screen `sys_refresh` took
-  about 31.1 ms. Hand-built descriptors targeting masked physical
+  Selector-66 image draw (`0x270FAA`) was pixel-exact in normal image
+  mode and produced pixel-exact nearest-neighbour scale(2,2) output into
+  the context's embedded 448x224 RGB565 P3 target (`ctx+0xB88`); the LCD
+  framebuffer remained unchanged. A 32-bit-store CPU 2x
+  nearest-neighbour scaler from 240x160 to 480x320 was pixel-exact at
+  about 41.9 fps, and full-screen `sys_refresh` took about 31.1 ms.
+  Hand-built descriptors targeting masked physical
   framebuffer/add-in RAM addresses validated and completed on the GPU
   path but did not produce matching CPU readback; see
   `11-rgpvg-protocol.md` for commands, registers, surface details and

@@ -991,9 +991,8 @@ the descriptor and ownership model above:
   That pseudo-descriptor test recorded no alpha-fill result and did
   not establish a solid-fill or alpha-blend pixel result through this
   path. The direct fill path `0x8C2747BC` is separately verified in
-  5.1.2. The normal fill entry path through `0x8C270FAA`/`0x8C26F2..`
-  remains the documented library path and was not exercised by the
-  bounded wrapper-free measurement.
+  5.1.2. Entry `66`/`0x270FAA` is the image-draw path; its normal image
+  mode was later exercised and verified in 5.1.2.
 
 - Selector 79 colour-matrix observation `[HW][STATIC]`: the 20-float
   block is a 4x4 RGBA colour matrix followed by four RGBA offsets, not
@@ -1049,6 +1048,32 @@ the descriptor and ownership model above:
   paint object and selector 54 returned `0x20000002`; detach, clear and
   destroy restored `+0xB84=0` and the surface reference count to
   `0x10000002`. Detailed state-transition facts are in section 5.3.2.
+- Image draw and geometric scaling observation `[HW]`: selector `66`
+  (`0x8C2767A4` -> `0x8C271A5C`) is an OpenVG-style image draw. Its one
+  handle is the source image surface; the destination is the context's
+  embedded current-target descriptor at `ctx+0xB88`, not the passed
+  surface handle and not the LCD framebuffer. The initialized target
+  descriptor read format `3` (RGB565), bpp `0x10`, width `0x1C0` (448),
+  height `0xE0` (224), stride `-0x380` (`-896`), flags `1`, and
+  addresses A/B `0xD107D800`. With `-896` stride and 224 rows, that row
+  base corresponds to the pool backing span
+  `0xD104CB80..0xD107DB80` (`0x31000` bytes). Context `+0xBC4` pointed to
+  a 4-word rectangle `(0, 0, 448, 224)`.
+  With default normal image mode (`ctx+8=0x1F00`), identity image matrix
+  (`0x1401`), and a 240x160 pattern source, selector 66 produced exact
+  source pixels over 240x160 on that target (`MIS=0`, samples
+  `P00=0xA5C3`, `P10=0x38D3`, `PL=0xA3C4`; 25 ticks, error word 0,
+  credit `0x4A -> 0x13`). With the same source and image matrix
+  scale(2,2), selector 66 produced pixel-exact nearest-neighbour 2x
+  output over the target's full 448x224 clipped viewport against
+  `pat_pixel(x>>1, y>>1)` (`MIS=0` in `0x1C0 x 0xE0` = 0x18800 tested
+  pixels; samples `P00=0xA5C3`, `P10=0xE3C4`, `PL=0xBF64`; 26 ticks,
+  error word 0). The LCD framebuffer CRC over 480x320 was unchanged
+  before and after both draws (`0x68902AF9`), and an independently
+  created 320x240 destination surface stayed untouched (`0` changed
+  pixels). The context target is therefore the 448x224 P3 surface, and
+  filling a 480x320 target/presenting to the LCD requires another
+  destination or presentation step.
 - Descriptor stride observation `[HW]`: a 240x160 RGB565 descriptor
   whose row base pointed at the last source row and whose stride was
   `+480` (the created surface's own descriptor has stride `-480`)
@@ -1160,7 +1185,7 @@ the descriptor and ownership model above:
 | `0x8C270752` | `E352`/`E2C0`, `A0FF2000` 256-word packed 4-channel table upload, shader tail `E8CE/DA46`; called by `0x8C2788BE` | gradient/ramp/LUT fill variant |
 | `0x8C2709E2` | `E352`/`E2C0`, `A0FF2000` 256-word 32-bit table upload, `E7EA` bit-depth mask expansion, `E8CE/DA46`; called by `0x8C278CB2` | precomputed LUT/mask fill variant |
 | `0x8C270CC4` | lock/buffer allocation (`B578`), alternate list builder `B5BC`, execute `A98A`, `FA84`, ping-pong; recursively splits rectangles; called by `270FAA` and itself | secondary/fallback rectangle fill path |
-| `0x8C270FAA` | lock, size estimate `B37C`, list builder `B400`, execute `A98A`, wait/sync, shader builder `F0B2`, `DC94` buffer step; called by `271A5C`/`27933C` | primary draw/fill submission path |
+| `0x8C270FAA` | lock, size estimate `B37C`, list builder `B400`, execute `A98A`, wait/sync, shader builder `F0B2`, `DC94` buffer step; called by `271A5C`/`27933C` | primary image-draw submission path; context target descriptor at `ctx+0xB88` |
 | `0x8C271340` | validates bitmap and colour descriptor, clips rectangle, invokes software/accelerated rectangle helper at `0x8C271708` | CPU-side rectangle/colour API wrapper |
 | `0x8C271724` | validates view coordinates, creates sub-view, computes byte offset, invokes `0x8C270C48` | sub-bitmap/view creation |
 | `0x8C273CF6` | large high-level primitive dispatcher; uses software fast paths `C5E/C82`, `2747BC`, GPU helpers and transform/clip; called from `0x8C26BD6C`/`C3C0` and R-GPVG paths | high-level 2D render dispatcher |
@@ -1201,7 +1226,7 @@ by hardware/static observations or relevant to rendering:
 | `63` | `0x8C27675A` | `0x8C271724` | Five arguments; computes a sub-view/offset view descriptor using `bpp` and stride. |
 | `64` | `0x8C276774` | `0x8C27185C` | One handle; dispatcher path to bitmap view/draw helper. |
 | `65` | `0x8C27677A` | `0x8C2718BC` | Opaque unscaled blit: `{dst_handle,dst_x,dst_y,src_handle,src_x,src_y,w,h,reserved}`; calls `0x273CF6` directly without the `0x8C26DB50` wrapper. |
-| `66` | `0x8C2767A4` | `0x8C271A5C` | One destination surface handle; looks up the surface object, obtains the image matrix slot at context `+0x84` (`0x1401`) through `0x28D568`, checks `0x270C94`, and calls `0x270FAA(ctx, surface_obj, image_matrix)` to fill the surface with the active fill paint/pattern. |
+| `66` | `0x8C2767A4` | `0x8C271A5C` | Image draw: one source-image surface handle; looks up the source surface object, obtains the image matrix slot at context `+0x84` (`0x1401`) through `0x28D568`, checks `0x270C94`, and calls `0x270FAA(ctx, src_surface_obj, image_matrix)`. In normal image mode the source image is drawn into the context's embedded target descriptor at `ctx+0xB88`; verified in 5.1.2. |
 | `67` | `0x8C2767B2` | `0x8C271ADC` | Seven arguments; validates destination handle, clips, and calls draw helper `0x8C273CF6` or equivalent via context pointers. |
 | `68` | `0x8C2767D4` | `0x8C271C36` | Seven arguments; validates a paint/colour handle and destination handle, clips and calls render helper. |
 | `69` | `0x8C2767F6` | `0x8C271DD8` | Seven arguments; similar rectangle/colour draw variant. |
@@ -1283,20 +1308,31 @@ matrix API using OpenVG-style parameter IDs:
   (`0x1402`/`0x1403`) with the image matrix (`0x1401`) through
   `0x28D8D8` into context `+0x1EC`. Selectors 51..57 were exercised on
   hardware with the expected paint-handle, colour, pattern-reference
-  and active-slot transitions (`5.1.2`). `[HW]`
-- The primary fill entry `0x270FAA(ctx, dst_surface_obj, image_matrix_slot)`
-  builds a display list with `0x27B400`, executes it with `0x27A98A`,
-  builds the fill state at context `+0xBD8` with `0x28B812`, emits
-  pixel-shader packets with `0x26F0B2` (modes `0x1B00..0x1B03`), calls
-  `0x26DC94` (which waits on `S4 & 0x40A` all-bits without a timeout),
-  and submits the work-slot group with `0x26FA84` followed by
-  `0x26DAE2`. `0x26FA84` can call the unbounded `0x26DDA8` credit
-  refill when the software FIFO credit is insufficient.
-- For solid paint (`0x1B00`), `0x26F0B2` takes the raw colour word from
-  fill state `+0x60` and converts it through `0x26E6E0` to the four
-  `A00300F0` colour/alpha floats. The fill-state builder also reads
-  context `+0x14` (blend mode), `+0x08` (image mode), `+0x0C`/`+0x04`
-  (rendering/image quality) and the active fill paint at `+0xB84`.
+  and active-slot transitions (`5.1.2`). The fill-state builder
+  `0x28B812` only calls `0x28B5F4` to load paint when image mode
+  (`ctx+8`) is not `0x1F00`; in normal image mode it sets fill-state
+  type `+0x5C` to `0x7FFFFFFF` and bypasses active paint. `[HW][STATIC]`
+- The primary image-draw entry
+  `0x270FAA(ctx, source_surface_obj, image_matrix_slot)` builds a
+  display list with `0x27B400`, executes it with `0x27A98A`, builds the
+  draw state at context `+0xBD8` with `0x28B812`, emits pixel-shader
+  packets with `0x26F0B2` (normal image mode uses the `0x7FFFFFFF`
+  sentinel path; paint modes `0x1B00..0x1B03` are loaded only when
+  image mode is not `0x1F00`), calls `0x26DC94` (which waits on
+  `S4 & 0x40A` all-bits without a timeout), and submits the work-slot
+  group with `0x26FA84` followed by `0x26DAE2`. The destination surface
+  descriptor is the embedded target at context `+0xB88` (pointed to by
+  work state `+0x10`), while `source_surface_obj` supplies the source
+  image. `0x26FA84` can call the unbounded `0x26DDA8` credit refill when
+  the software FIFO credit is insufficient. Normal-mode image draw and
+  scale(2,2) into the 448x224 context target are hardware-verified
+  (`5.1.2`).
+- For solid paint (`0x1B00`, non-normal image mode), `0x26F0B2` takes
+  the raw colour word from fill state `+0x60` and converts it through
+  `0x26E6E0` to the four `A00300F0` colour/alpha floats. The fill-state
+  builder also reads context `+0x14` (blend mode), `+0x08` (image
+  mode), `+0x0C`/`+0x04` (rendering/image quality) and the active fill
+  paint at `+0xB84`.
 Entry `61` constructs a colour source descriptor at stack offsets `+0..+0x20`
 and passes it to the same `0x8C273CF6` dispatcher used by blit entry
 `65`. Both `0x8C26ED74` (destination) and `0x8C26ED50` (source) must pass
@@ -1348,14 +1384,19 @@ geometric transform.
 
 ### 5.4 Fill/blit/scale/rotate/alpha/path flow summary
 
-- **Solid fill / rectangle:** `0x8C270FAA` acquires the state lock,
-  estimates list size (`0x8C27B37C`), allocates two display-list chunks
-  from the `0x4000` pool (`0x8C26D88E`), builds the list
-  (`0x8C27B400`), executes it through `0x8C27A98A`, builds the paired
-  pixel programs with `0x8C26F0B2` (mode `0x1B00`), checks/waits the work
-  slot with `0x8C26DC94`, and submits the work-slot fill group with
-  `0x8C26FA84`; `0x8C270CC4` is the lock/allocate/execute retry and
-  rectangle-splitting path. `0x8C26F0B2` mode `0x1B00` emits
+- **Image draw / fill path (`0x270FAA`):** `0x8C270FAA` acquires the
+  state lock, estimates list size (`0x8C27B37C`), allocates two
+  display-list chunks from the `0x4000` pool (`0x8C26D88E`), builds the
+  list (`0x8C27B400`), executes it through `0x8C27A98A`, builds the
+  paired pixel programs with `0x8C26F0B2`, checks/waits the work slot
+  with `0x8C26DC94`, and submits the work-slot group with `0x8C26FA84`;
+  `0x8C270CC4` is the lock/allocate/execute retry and
+  rectangle-splitting path. In normal image mode (`ctx+8=0x1F00`,
+  `0x28B812` sets type `0x7FFFFFFF`), this draws the source image
+  surface to the embedded context target at `ctx+0xB88`; hardware
+  verification of the unscaled and scale(2,2) nearest-neighbour draws is
+  in 5.1.2. For non-normal image/paint modes, `0x26F0B2` mode `0x1B00`
+  emits
   `A000020C {0}`, destination surface `A0020010` via `0x8C26E2C0`,
   optional mask `A0010028`, colour/alpha `A00300F0` via `0x8C26E6E0`,
   mode pair `0x8C26EA40` (`A0000110`/`A0000040`) followed by pixel
@@ -1420,8 +1461,10 @@ geometric transform.
 ### 5.5 Off-screen targets and coherence
 
 - The surface descriptor is not tied to the LCDC framebuffer. Every
-  draw path takes an arbitrary surface descriptor with address, stride,
-  width/height and format; `0x8C271724` creates offset sub-views of an
+  low-level draw path takes an arbitrary surface descriptor with address,
+  stride, width/height and format, while the high-level image-draw path
+  (`0x270FAA`) uses the embedded context target descriptor at `ctx+0xB88`;
+  `0x8C271724` creates offset sub-views of an
   existing bitmap; `0x8C27248A` allocates packed bitmap/mask backing
   storage with a computed 32-byte-aligned allocation size and stores two
   address forms. The GPU can therefore render to off-screen memory
@@ -1482,8 +1525,9 @@ geometric transform.
   `0x27021C` into the scratch and `0x27037C` (separable/2D kernel)
   back to the destination. The filter path does not change geometric
   destination size; geometric affine/projective transforms are provided
-  by the context matrix API in section 5.3.2 and the fill/pattern
-  pipeline rather than by the convolution selectors.
+  by the context matrix API in section 5.3.2 combined with the image-draw
+  path (`0x270FAA`; scale(2,2) verified in 5.1.2) rather than by the
+  convolution selectors.
 - **Pool allocation layout facts.** `0x26D01A` allocates five pools
   through `0x8C29FB34` while graphics initializes; the recorded
   `0x8C6B46E0` derived total is `0x22498` bytes for the default
@@ -1507,13 +1551,15 @@ geometric transform.
   state round-trips, paint object/colour/pattern/active-slot operations,
   positive- and negative-stride surface descriptors, selector-65 blits
   up to 200 sustained operations with explicit credit reset after
-  confirmed `S3`, pixel-exact CPU 2x nearest-neighbour scaling and
-  full-screen refresh timing are hardware-verified (`5.1.2`). Still not
-  hardware-verified: pixel-exact rendering through the unbounded-wait
-  paint-fill path `0x270FAA`/`0x26F0B2`; selector 79 colour-matrix
-  pixel output; coherent GPU/CPU access to app RAM or the LCD
-  framebuffer through masked physical addresses; and geometric
-  scaling/rotation through the context matrix plus fill/pattern path
+  confirmed `S3`, normal-mode selector-66 image draw and 2x
+  nearest-neighbour image scaling into the context 448x224 target
+  (`0x270FAA`/`0x26F0B2`), pixel-exact CPU 2x nearest-neighbour scaling
+  and full-screen refresh timing are hardware-verified (`5.1.2`). Still
+  not hardware-verified: non-normal image/paint modes through
+  `0x270FAA`/`0x26F0B2` (`0x1B00..0x1B03` fill-state paint branches);
+  selector 79 colour-matrix pixel output; coherent GPU/CPU access to
+  app RAM or the LCD framebuffer through masked physical addresses; and
+  presentation from the context target to the 480x320 LCD framebuffer
   (the unscaled direct draw path does not scale, `5.1.2`).
 
 ## 6. Capability audit and negative findings `[STATIC][SDK][DOC]`
@@ -1634,6 +1680,10 @@ The sequences below are the packet subsets emitted by the observed
 `0x8C270FAA`/`0x8C27021C` paths.
 
 **Solid rectangle (`0x8C270FAA` → `0x8C26F0B2` mode `0x1B00` → `0x8C26FA84`)**
+
+> This paint branch is selected only when image mode `ctx+8` is not
+> normal `0x1F00`; normal image mode uses the `0x7FFFFFFF` sentinel
+> image-draw path rather than this mode `0x1B00` paint branch.
 
 1. Initialize state (`A0000054`, `A0000024`, `A0010130`,
    `A0000110`, raw `0x09000000`/`0x08008000`/0) and upload a valid
