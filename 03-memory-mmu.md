@@ -453,21 +453,22 @@ factory-test-only and destructive.
   `0xD1000000..0xD10A0000` in P3; the TLB path above maps P3 identity,
   1-MiB, non-cacheable pages. The pool teardown is reached from
   `0x8C02365C` through `0x8C17200A`.
-- Addressing correction `[STATIC][DOC][HW]`: the TLB miss handler
-  `0x8C09E46E` creates 1-MiB entries for `0xD0000000..0xD10FFFFF`
-  with `PTEL = page | 0x104` and `PTEA = 0x3670`; the effective
-  physical address uses the low 29 bits. P3 `0xD1037F80` therefore maps
-  to physical `0x11037F80`, matching the working P3/low-29/P1/P2
-  descriptor aliases in `11-rgpvg-protocol.md`. The graphics pool is
-  ordinary SDRAM at physical `0x11000000..0x110A0000`, not the
-  on-chip 128-Kbyte Media RAM (MERAM). In the SH7724 manual, MERAM
+- Addressing note `[DOC][HW]`: the TLB miss handler `0x8C09E46E`
+  creates 1-MiB entries for `0xD0000000..0xD10FFFFF` with `PTEL =
+  page | 0x104` and `PTEA = 0x3670`. In the DY800 32-bit physical
+  address extended configuration, P3 `0xD1000000` addresses the pool
+  as physical `0xD1000000` (identity), not the cleared-top-3-bit 29-bit
+  alias `0x11000000`: a pattern written at P3 `0xD1002000` did not
+  appear at P2 `0xB1002000` or P1 `0x91002000`, and 2D-DMAC read the
+  P3 source at `0xD1000000` correctly while `0x11000000` read other
+  memory. The graphics pool is therefore ordinary SDRAM backing, not
+  the on-chip 128-Kbyte Media RAM (MERAM). In the SH7724 manual, MERAM
   (section 41) occupies only `0xE8080000..0xE809FFFF` directly, with
   ICB control registers at `0xE8000000`; Linux `sh_mobile_meram`
   addressing mode 1 encodes the associated-module ICB aperture for
-  index 17 as `0xD1000000`, but that is a separate address decoding for
-  associated image modules and is not the backing of the CPU/GPU P3
-  pool. MERAM is also too small for a 480x320 RGB565 buffer
-  (`0x4B000` bytes > 128 KiB).
+  index 17 as `0xD1000000`, but that is not the backing of the
+  CPU/2D-DMAC P3 pool. MERAM is also too small for a 480x320 RGB565
+  buffer (`0x4B000` bytes > 128 KiB).
 
 - Runtime manager globals: `0x8C6B428C = 0xD1000000` (base),
   `0x8C6B4290 = 0xA0000` (size), `0x8C6B4294` (free-list head) and
