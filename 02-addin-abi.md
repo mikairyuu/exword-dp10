@@ -94,6 +94,18 @@ Header fields:
 - Files in the `drv0` root with the `.bin` extension are interpreted by the
   OS as update packages.
 
+## Calling convention `[DOC][HW]`
+
+- Add-in code can use the standard GCC SH calling convention
+  (`-mno-renesas`) with `-mb -m4a-nofpu`; scalar 32-bit integer and pointer
+  syscall arguments/result match the firmware convention. Verified syscalls
+  with integer/pointer signatures work from standard-ABI add-in code.
+- Firmware boundaries using by-value aggregates, narrow `char`/`short`
+  parameters/returns, or `double` parameters under `-m4a-nofpu` use
+  `__attribute__((renesas))`; struct types using Renesas bitfield layout also
+  carry that attribute. Details and build configuration are in
+  `12-toolchain.md`.
+
 ## D01 loader entry points `[STATIC]`
 
 The internal P1 gateway stub `0x8C0040A0` uses table `0x8C17EB8C` with six
