@@ -1185,9 +1185,13 @@ the descriptor and ownership model above:
   serialized (321 ticks total versus 164/164 standalone) because of
   shared SDRAM bandwidth. Continuous-mode LCDC with side A/B register
   flipping sustains 120 changing frames at 528-530-tick intervals with
-  3% CPU presentation work and atomic frame-end buffer switches; see
-  `08-graphics.md` for display timing, VEU/BEU registers and the static
-  BLT/Cmod2A investigation.
+  3% CPU presentation work and atomic frame-end buffer switches.
+  2D-DMAC 1:1 copies take `0x191` ticks for 600 8x8 rectangles and
+  `0x97` ticks for 128 16x16 rectangles; Cmod2A 1bpp expansion takes
+  `0x24B` ticks for 600 8x8 tiles (CPU LUT `0x70`) and `0x1C9` ticks
+  for 128 16x16 transparent sprites (CPU `0x117`), pixel-exact. See
+  `08-graphics.md` for display timing, VEU/BEU registers and the
+  BLT/Cmod2A hardware observations.
 - Sustained blit and credit flow `[HW]`: 50 bursts of four 160x120
   selector-65 blits (200 blits total) completed with zero mismatches.
   Software FIFO credit was set to `0x104` initially and after each
@@ -1202,6 +1206,48 @@ the descriptor and ownership model above:
   reads return zero, post-restore state delta is 0, and identity
   predicates hold (SR transient `0x40000101 -> 0x40000100`; MMUCR raw
   value changes with AT set).
+
+### 5.1.3 Fixed-size blit workloads, affine draw and 8bpp source formats `[HW]`
+
+- Selector-65 RGB565 blits on 240x160 source and 320x240 target:
+  one 8x8 blit reported submission `0x0B` ticks and wait 0. 600 serial
+  8x8 blits took `0xCB6` ticks; batching four per `S3` clear/flush/wait
+  group took `0xA8C` ticks (about 17% less), both `MIS=0`. 128 16x16
+  blits took `0x2B4` serial and `0x23C` batched by four, both `MIS=0`.
+  CPU RGB565 opaque copy baselines over the same 128 sprites took
+  `0xD9` ticks; a CPU transparent-key baseline took `0x215` ticks.
+  Selector-65 copies are opaque in these runs (no source keying).
+- 2D-DMAC copies the same rectangle sizes faster than GPU selector-65
+  blits (`0x191` ticks for 600 8x8 copies and `0x97` ticks for 128
+  16x16 copies, both pixel-exact), because each tiny GPU draw has
+  higher submission/completion overhead. See `08-graphics.md` for the
+  2D-DMAC and Cmod2A register/result details.
+- Affine image draw through selector 66 (image-matrix mode `0x1401`,
+  target 320x240, `ctx+8=0x1F00`): rotating a 240x160 source by 90
+  degrees without translation produced no rendered pixels (`N=0`).
+  Applying selector 25 `translate(+160.0,0)` before selector 28
+  `rotate(90.0 degrees)` rendered the rotated source over bounding box
+  `(0,16)..(159,239)` in `0x2F5` ticks with every non-background pixel
+  matching `dst(x,y)=src(239-y,159-x)`. The reverse order (rotate then
+  translate) produced `N=0`. Context stored target dimensions
+  `+0xBB4=0x140` and `+0xBB8=0xF0`; the matrix helper `ctx+0xBC4`
+  remained a pointer. In this sequence, translation had to be applied
+  before rotation to bring the rotated geometry into the positive
+  target quadrant.
+- 8bpp source formats with selector 65 and RGB565 destination (sampled
+  at x = `0,1,2,3,7,8,15,16,31,32,63,128`):
+  - Format 6: fixed grayscale reduction `R=x>>3`, `G=x>>2`, `B=x>>3`
+    (`0000,0000,0000,0000,0020,0841,0861,1082,18E3,2104,39E7,8410`).
+  - Format 10: fixed grayscale conversion
+    (`0000,0861,10A2,18E3,2965,3186,4228,4228,630C,630C,8C51,BDF7`),
+    closely following sRGB encoding of linear `x/255` before 5/6/5
+    quantization.
+  - Format 11: `0xFFFF` for all sampled values.
+  - No source palette table upload for these formats was found in the
+    firmware; `A0FF2000` table packets are used by the gradient/LUT
+    fill and mask-expansion builders instead. These 8bpp source modes
+    are fixed conversions in the observed selector-65 path, not
+    arbitrary CLUT lookups.
 
 ### 5.2 Format normalization and pixel operations
 

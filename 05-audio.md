@@ -171,6 +171,90 @@ Clock divider selection:
   register. The SH7724 hardware manual marks SPU2 register details NDA, so the
   exact field semantics are not independently documented here `[DOC]`.
 
+### SPU2 DSP mailbox payloads `[STATIC]`
+
+- Each DSP command writes a payload block into that DSP's XRAM
+  (`0xFE240000` for DSP0, `0xFE340000` for DSP1), then writes a command
+  word `0x100000 | payload_word_count` to the DSP's command register at
+  `0xFE2FFD38` (DSP0) or `0xFE3FFD38` (DSP1; `control_base = 0xFE2FFD2C`
+  or `0xFE3FFD2C`, offset `+0x0C`). Bit 16 of the control base is polled
+  clear and then set to start execution; bit 16/status returns to ready
+  before the next command.
+- Decoded payload word-0 identifiers and block sizes:
+  - DSP0: `0x08000000` 6-word setup (`0x8C069C00`); `0x08000100`
+    7-word buffer/config; `0x08000500` 2-word parameter/control;
+    `0x08000600` 2-word query (`0x8C069F96`); `0x01000800` 5-word
+    play-buffer submission (`0x8C06A0F2`).
+  - DSP1: `0x08100000` 12-word setup (`0x8C06A4F4`); `0x08100100` and
+    `0x08100200` 2-word parameters (`0x8C06A888`/`0x8C06A9E4`);
+    `0x08100500` `3N+2`-word table upload (`0x8C06AAC4`);
+    `0x08100600` 4-word command (`0x8C06A7CC`); `0x08100700` and
+    `0x08100800` 1-word commands (`0x8C06ADD4`/`0x8C06A6EE`);
+    `0x08100900` 2-word query (`0x8C06AEE4`); `0x01000800` 5-word
+    play-buffer submission (`0x8C06AF94`).
+  - The remaining payload fields are task parameters (lengths/shifts,
+    rates, buffer addresses, channel/config bits) partially decoded from
+    the callers; the initial DSP code load is a separate DMA load of the
+    three firmware blobs per DSP, and no custom microcode loader or DSP
+    instruction set is exposed by these mailbox commands.
+
+### SPU2 active register state and DSP progress `[HW]`
+
+- In the parked idle state the SPU2 module is clock-gated and all captured
+  SPU2/DSP registers read zero. Starting the firmware audio path (rate
+  code 7, 48 kHz) changed `MSTPCR2` from `0xD7DFF78C` to `0xD7DFF58C`,
+  `FCLKACR` from `0x157` to `0x47`, `SPUCLKCR` from `0x183` to `0x83`,
+  and FSI registers at `0xFE3C0000`/`+0x18`/`+0x1C` to
+  `0x0020/0x1111/0x1100`.
+- Active SPU2 system registers at `0xFE2FFC00`: `PB=0x00F8,0xFF03`
+  (`+0x00/+0x04`), `XB=0x00FC,0xFF01` (`+0x10/+0x14`),
+  `RST=0xF1`, `ADR=0xFE200000`, `END=0`, `G0=0x4C040`,
+  `G1=0xC040`, `G2..G7=0`, `DB0..DB3=0`.
+- Active DSP registers (`0xFE2FFD00`/`0xFE3FFD00`): reset words
+  `+0x00..+0x0C` read `0,0,0,1`; `IEV=0`; status `ST=0x00300000`.
+  The `COM0`/`COM1` words at `+0x38` read `0x00200001` at first active
+  capture and `0x00200002` after DSP processing. Mask/control words:
+  `IEM=IM=0x111`, `OR=1`, `DM=0xD0C000`/`IN=0xD0C000` for DSP0 and
+  `DM=0xE0C000`/`IN=0xE0C000` for DSP1; `D=0`, `CLR=0`.
+- Active SPU DMA (`0xFE2FFE00` DSP0, `0xFE3FFE00` DSP1), tuples at
+  channel offsets `+0x00/+0x08/+0x10/+0x18`:
+
+  | DSP | channel 0 | channel 1 | channel 2 |
+  |---|---|---|---|
+  | DSP0 | `0C000000/FE000000/000000/00C06311` | `FE000000/FE000000/000000/00230211` | `FE000000/FE000000/000000/00300011` |
+  | DSP1 | `FE000000/FE000000/000000/00120311` | `0/0/0/0` | `FE000000/FE000000/000000/00300011` |
+
+- DSP execution status and XRAM changed without software pump calls:
+  - At the first active capture, `XSTAT` at `0xFE240080`/`0xFE340080` read
+    `0x08008300`/`0x01108700`, and the first XRAM word at
+    `0xFE240000`/`0xFE340000` read `0x08000300`/`0x08100800`.
+  - Within the first `0x180` ticks the status words settled to
+    `0x08008600`/`0x08108900` and the first XRAM words to
+    `0x08000600`/`0x08100900`, then stayed stable while sampled out to
+    `0x222E` ticks.
+  - FNV-style hashes of the DSP memory blocks changed only in the XRAM
+    blocks: DSP0 `0xFE240000` changed from `0xBD1B1E6D` to
+    `0xBAF2796D`, DSP1 `0xFE340000` changed from `0xDB20DAFD` to
+    `0xBD167BFD`; the PRAM/YRAM blocks (`0xFE200000`, `0xFE280000`,
+    `0xFE300000`, `0xFE380000`) stayed unchanged.
+  - During that no-pump window the software staging-ring slot states
+    (`0x8C608E18`, slots at `+0x00`/`+0x0C`) stayed `0/0`, write/read
+    indices at `0x8C608EE8`/`0x8C608EEC` stayed 0, and `IEV` stayed 0.
+    The DSP therefore consumed the already-submitted initial buffer and
+    updated XRAM autonomously, but further streaming still requires the
+    software pump to refill/submit staging slots. A subsequent normal
+    pump window of `0x1000` ticks queued `0x1000` bytes in 3 chunks with
+    no short/partial slot copies, and the source buffer checksum was
+    unchanged before/after (`0x3AA61DC5`).
+- Query helpers `0x8C069F96` (writes outputs `Q0A=0`, `Q0B=0xDC6`) and
+  `0x8C06AEE4` (`Q1=0xC00`) returned the same values when idle and while
+  active, so they are not a live dynamic occupancy/status source in this
+  path.
+- Stopping through the firmware path restored the contexts to
+  `C0=C1=1`, `IDLE=1`, `MSTPCR2=0xD7DFF78C`, `FCLKACR=0x157`,
+  `SPUCLKCR=0x183`, FSI registers zero, and all SPU2/DSP registers and
+  memory hashes back to the parked baseline.
+
 ## I2C0 codec/control interface `[STATIC][DOC]`
 
 ### Bus and write sequence `[STATIC][DOC]`

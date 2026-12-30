@@ -254,9 +254,12 @@ RGB565 output in the following operations:
   quadrants `F800/07E0/001F/FFFF`) and BEU in `0x22` ticks (34,
   `EV=0x00010001`). VEU also scales 240x160 to 480x320 in ordinary
   SDRAM in 164 ticks and 320x240 in 59 ticks, with LPF, deblocking and
-  median filters; BEU performs fixed-alpha, three-layer and
-  transparency-keyed RGB565 compositing. See `08-graphics.md` for
-  detailed measurements and the external BLT/Cmod2A static findings.
+  median filters; BEU performs fixed-alpha, three-layer, ROP2 and
+  transparency-keyed RGB565 compositing, and an 8bpp OSD CLUT path.
+  Direct 2D-DMAC copies and direct external BLT/Cmod2A 1bpp
+  expansion/fill register access were also verified. See
+  `08-graphics.md` for detailed measurements and the BLT/Cmod2A
+  register/behavior results.
 
 Surface teardown releases and destroys surfaces, leaving pool `USED=0`
 (`MAX=0x38400`) and object allocator current `0xF040`/peak `0xF1D0`;
@@ -362,6 +365,7 @@ are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 | `0xA44C0000` | Audio volume/control block | not part of SH7724 manual |
 | `0xA44D0000` | 6-channel 32-bit timer | `+0x30` channel base |
 | `0xA4CA0000` | MMCIF | internal eMMC controller |
+| `0xA4CD0000` | external BLT/Cmod2A accelerator | 1bpp expansion/fill registers; `MSTPCR2` bit 2 gate `[STATIC][HW]` |
 | `0xA4D00000` | SDHI | microSD host, 16-bit register spacing |
 | `0xFD800000` | RSRAM / custom service-control area | firmware references slots at `+0x320..+0x3D6C`; runtime contents are outside the 16 MiB P1 image, but the `0x3594`-byte startup blob at image `0x8C322AD8` is copied to `0xFD800400` and is recoverable statically; `[HW]` range `0xFD803B00..0xFD803D33` (564 bytes) was directly readable by an add-in (`10-rsram-services.md`) |
 | `0xFE000000` | SH-DMAC0 | channel registers at `0xFE008020..`; `DMAOR=0xFE008060`, `DMARS0=0xFE009000` |

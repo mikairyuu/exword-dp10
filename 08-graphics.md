@@ -508,7 +508,7 @@ Main function-table entries (index/offset from `0x8C178FC8`):
 | `0xFE940000` | LCDC side A | LCDC driver; side B mirror `0xFE941000` |
 | `0xFEA00010..0x001FC` | 2D-DMAC | CHSTCLR/CHPRI/CHnCTRL/CHnSWAP/CHnSAR/CHnDAR/CHnDPXL/CHnSFMT/CHnDFMT/CHnSARE/CHnDARE/CHnDPXLE; firmware drivers reference CH0 registers at `0x8C006BEE` and `0x8C007F7E` |
 | `0xFE980000`, `0xFE990000` | JPU (JPEG processing unit) | referenced from `0x8C2AF8B0` and related code |
-| `0xA4CD0000` | external BLT/Cmod2A UI accelerator | only direct references at `0x8C01CEBC` and `0x8C01D10C`, reached from UI draw/blit `0x8C01F85A` `[STATIC]` |
+| `0xA4CD0000` | external BLT/Cmod2A UI accelerator | firmware references only at `0x8C01CEBC` and `0x8C01D10C`, reached from UI draw/blit `0x8C01F85A` `[STATIC]`; direct register access verified for 1bpp expansion/fill `[HW]` |
 | `0xFE960000` | VOU (video output unit) | public SH7724 address `[DOC]`; no literal reference found in snapshot `[STATIC]` |
 | `0xFFE80000` | 2DG (public SH7734 address) | no reference in snapshot `[STATIC]` |
 
@@ -698,21 +698,151 @@ LCDC driver, OS 2D UI layer and Renesas R-GPVG OpenVG/EGL/RGL libraries.
   39 ticks, concurrent total 63 ticks; source and both destination CRCs
   matched (`0x5A4FE93C`).
 
-### External BLT/Cmod2A accelerator `[STATIC]`
+### BEU alpha sweep, three-layer mixing, ROP2 and OSD CLUT `[HW]`
+
+- 64x64 red child (`0xF800`) over green parent (`0x07E0`) layer-alpha sweep
+  produced `07E0` (`01`), `2700` (`20`), `4600` (`40`), `7C00` (`7F`),
+  `8400` (`80`), `C200` (`C0`) and `F800` (`FF`); setting both `V1` and
+  `V2` to `0x80` produced the same `0x8400`.
+- Three-layer independent alphas: with `BBLCR0=0x0040C0FF` and three
+  64x64 sources `s0=blue 0x001F`, `s1=green 0x07E0`, `s2=red 0xF800`,
+  the output pixel was `0x3C86` in 8 ticks.
+- `BPROCR=0x80000000 | op` selects ROP2 operations using parent
+  `0x5285` and child `0x1887`: with layer alpha `0xFF/0xFF`, `op=0`
+  produced `0x732D`, `op=1` (`replace`) produced `0x1887`, `op=2`
+  produced `0x3A1E`; with both rates `0x80` the corresponding outputs
+  were `0x3986`, `0x0843`, `0x191F`.
+- Blending toward a constant white child (`0xFFFF`) over `0x5285`
+  with child alpha `0x40/0x80/0xC0` produced `0x7BEC/0xAD52/0xD6B9`
+  (brightness-style blend through the normal alpha path).
+- OSD 8bpp CLUT at `0xFE933000` (256 dwords, `A[31:24] R[23:16] G[15:8]
+  B[7:0]`) worked with source `BSIFR=0x3000`: index 0 (A=0) left the
+  parent green `0x07E0` visible, index 1 produced opaque red `0xF800`,
+  index 2 (50% green) over green produced `0x07E0`, index 3 produced
+  opaque blue `0x001F`, and index 4 produced opaque white `0xFFFF`
+  (4 ticks, `EV=0x00010001`). The original CLUT was restored.
+
+### 2D-DMAC 1:1 copy workloads `[HW]`
+
+- With `MSTPCR2` bits 10 and 26 cleared and positive P3 strides
+  (`SFMT/DFMT = (line_bytes << 16) | 3`), channel 0 was programmed via
+  `CHSTCLR=1`, `CHPRI=0x11111111`, `CH0SAR/CH0DAR/CH0DPXL/CH0SFMT/CH0DFMT`,
+  then `CH0CTRL=old|0x80000000` followed by `old|0x80000001`; bit 0
+  clearing indicated completion. Registers were restored afterward.
+- 600 8x8 RGB565 copies from a 240x160 source (stride 480 bytes,
+  `SFMT=0x01E00003`) to a 320x240 destination (stride 640 bytes,
+  `DFMT=0x02800003`) completed in `0x191` ticks with `BAD=0`, `MIS=0`.
+- 128 16x16 copies between the same surfaces (`DPXL=0x00100010`) took
+  `0x97` ticks with `BAD=0`, `MIS=0`.
+- For these RGB565 1:1 copies, `CH0CTRL` extra bits `0x500` and a
+  negative-stride source layout caused pixel mismatches; `ctrl_extra=0`
+  with positive strides was pixel-exact.
+
+### R-GPVG blit workloads, affine draw and 8bpp source formats `[HW]`
+
+- Selector-65 8x8 RGB565 blit workload (240x160 source to 320x240
+  target): a single blit reported submission `0x0B` ticks and wait 0;
+  600 serial blits took `0xCB6` ticks and 600 batched in groups of four
+  took `0xA8C` ticks (about 17% less), both pixel-exact (`MIS=0`).
+- 128 16x16 selector-65 sprite copies were pixel-exact (`MIS=0`) in
+  `0x2B4` ticks serial and `0x23C` ticks batched by four. The CPU
+  RGB565 opaque copy baseline over the same 128 sprites took `0xD9`
+  ticks; a CPU transparent-key (skip one bit pattern) baseline took
+  `0x215` ticks. The selector-65 copies themselves are opaque; no
+  source colour-key mode was exercised.
+- 2D-DMAC raw copies were faster than GPU blits for equal small
+  rectangles (600 8x8: `0x191` vs `0xCB6`/`0xA8C`; 128 16x16: `0x97`
+  vs `0x2B4`/`0x23C`). 2D-DMAC does not perform the same keyed/
+  conversion work as Cmod2A in those tests.
+- Affine image draw: selector 66 on a 320x240 target (`ctx+8=0x1F00`,
+  image-matrix mode `0x1401`, identity reset via selector 21) with a
+  240x160 pattern source produced no pixels when rotated 90 degrees
+  without translation (`N=0`). Applying selector 25
+  `translate(+160.0, 0)` (float `0x43200000,0`) **before** selector 28
+  `rotate(90.0 degrees)` (float `0x42B40000`) produced a complete
+  rotated image: `N=0x8BFF` non-background samples, bounding box
+  `(0,16)..(159,239)`, 0x2F5 ticks, and every non-background pixel
+  matched the mapping `dst(x,y)=src(239-y,159-x)` (`MROT=0`; the
+  background sentinel `0x1234` also occurs once in the source pattern).
+  Reversing the order (rotate then translate) produced `N=0`, and the
+  target size registers read `ctx+0xBB4=0x140`, `ctx+0xBB8=0xF0`.
+- 8bpp source formats tested through selector 65 with a 224x160 source
+  and RGB565 target (sample x values `0,1,2,3,7,8,15,16,31,32,63,128`):
+  - Format 6 produces grayscale RGB565 by direct bit reduction:
+    `R=x>>3`, `G=x>>2`, `B=x>>3`, giving
+    `0000,0000,0000,0000,0020,0841,0861,1082,18E3,2104,39E7,8410`.
+  - Format 10 produces grayscale RGB565 with a non-linear transfer:
+    `0000,0861,10A2,18E3,2965,3186,4228,4228,630C,630C,8C51,BDF7`.
+    The green channel closely matches sRGB encoding of linear
+    intensity `x/255` (e.g. `x=1 -> 0x0861`, `x=63 -> 0x8C51`,
+    `x=128 -> 0xBDF7`), with 5-bit R/B and 6-bit G quantization.
+  - Format 11 returned `0xFFFF` for every sampled value in
+    `0..128` (12 samples).
+  - No source-palette/CLUT upload path for the low format-6/10/11
+    source modes was found in the firmware. Static LUT upload packets
+    (`A0FF2000`) are used for gradient/LUT fill (`0x8C270752`) and
+    bit-mask expansion (`0x8C2709E2`), not as an indexed source
+    palette. Format 6/10/11 therefore behave as fixed conversions in
+    the observed paths, not as arbitrary palette lookups.
+
+### External BLT/Cmod2A accelerator `[STATIC][HW]`
 
 - Only `0x8C01CEBC` and `0x8C01D10C` directly reference `0xA4CD0000`;
-  both are called from the UI draw/blit path `0x8C01F85A`.
-- Sequence: read/modify `0xA4CD0000` preserving bits 9:8 (`&0x300`),
-  OR `0x00010020` (first path) or `0x00010000` (second path), program
-  `+0x04..+0x1C`, call `SynchronizeDataOperation`, set
-  `0x8C61A4E4=1`, call sync helper `0x8C2695B4`, then set bit 0 and
-  poll bit 24 of `0xA4CD0000`; completion clears `0x8C61A4E4`.
-- `0x8C01D10C` also writes `0xA4CD0070`; source/destination state uses
+  both are called from the UI draw/blit path `0x8C01F85A`. No public
+  add-in API wrapper was found, but direct register access works when
+  `MSTPCR2` bit 2 is cleared.
+- Static sequence: read/modify control at `0xA4CD0000` preserving bits
+  9:8 (`&0x300`), OR `0x00010020` (transparent path) or `0x00010000`
+  (opaque path), program `+0x04..+0x1C`, call
+  `SynchronizeDataOperation`, set `0x8C61A4E4=1`, call sync helper
+  `0x8C2695B4`, then set bit 0 and poll bit 24 of `0xA4CD0000`;
+  completion clears `0x8C61A4E4`. `0x8C01D10C` also writes
+  `0xA4CD0070`; source/destination state uses
   `0xACB9CC60`/`0xACBEF460`, framebuffer base `0xACA00000`, row offset
-  `x*2 + y*0x420`; `MSTPCR2 (0xA4150038)` state gates the block.
-- No public add-in API or hardware access was established for it; it is
-  a separate UI/compositor accelerator, not the public SH7734 2DG
-  (`0xFFE80000` is absent from the snapshot).
+  `x*2 + y*0x420`.
+- Live register baseline before direct tests read control
+  `0x01010020`, colors at `+0x04` and `+0x70`, source addresses
+  `0x0FEE2F00`, size `0x00080010`, destination address `0x0CA003CC`,
+  and area `0x02100140` (`(528<<16)|320`); all 27 captured registers
+  were saved and restored, with `MSTPCR2` restored to `0x57DFF78C`.
+- Direct tests confirmed the programming model:
+  - `MSTPCR2` bit 2 gates the block.
+  - Control bit 0 starts, bit 24 reports completion, bit 16 is set in
+    the working control values, and bit 5 selects transparent (`1`) or
+    opaque (`0`) 1bpp expansion.
+  - Color words at `+0x04` (foreground) and `+0x70` (background) use
+    `0x02000000 | ((rgb565 & 0xF800)<<5) | ((rgb565 & 0x07E0)<<3) |
+    (rgb565 & 0x001F)`; `+0x08`/`+0x10` hold character and mask source
+    addresses masked to `0x0FFFFFFF`, `+0x0C=(w<<16)|h`, `+0x14` is
+    the destination framebuffer physical address masked to
+    `0x1FFFFFFF`, `+0x1C` is the `528x320` area, and `+0x18` was 0.
+  - For 1bpp expansion, the character bitmap selects foreground
+    (`bit=1`) or background (`bit=0`); the mask bitmap gates writes in
+    transparent mode. Tests with 16x8 sources: transparent mode on an
+    asymmetric glyph produced 20 foreground pixels, 0 background and
+    108 untouched pixels; opaque mode produced 20 foreground and 108
+    background. With all-one character and alternating mask, 64
+    foreground and 64 untouched pixels were written; with alternating
+    character and all-one mask, 64 foreground and 64 background pixels
+    were written. A 64x64 all-one opaque glyph filled uniformly in
+    `0x41` ticks (`BAD=0`).
+- 1bpp workload results:
+  - 600 8x8 tiles: CPU LUT baseline `0x70` ticks, Cmod2A `0x24B` ticks
+    (about 5.3x slower than the optimized CPU loop), `CM_BAD=0`,
+    `MIS=0` pixel-exact over 240x160.
+  - 128 16x16 transparent sprites over a 240x160 false-color background:
+    CPU baseline `0x117` ticks, Cmod2A `0x1C9` ticks (about 1.63x
+    slower), `BAD=0`, `MIS=0`. The CPU baseline must skip transparent
+    bits (preserve destination) to match Cmod2A, including where
+    sprites overlap. Single 16x16 transparent blits at x=0 and x=1
+    were also pixel-exact (`MIS=0`).
+  - Per-call completion/poll latency was 1-4 ticks for small glyphs;
+    the fixed-function engine is slower than an optimized CPU path for
+    these small sprites/tiles due to per-operation programming and
+    completion polling.
+- Cmod2A is not the public SH7734 2DG (`0xFFE80000` is absent from the
+  snapshot); only 1bpp source expansion, fill, mask gating and the
+  recorded register fields were hardware-verified.
 
 ## Internal OS graphics APIs usable without a custom driver `[STATIC]`
 

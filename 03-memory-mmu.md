@@ -464,6 +464,107 @@ dictionary pager backing store are used by firmware paths and are not free
 while those subsystems are active. Cross-model EX-word layouts are referenced
 in `07-references.md`.
 
+## Cache, SH-DMAC0 and on-chip RAM observations `[HW][DOC]`
+
+### CPU memory throughput `[HW]`
+
+Measured against the P1 cached/write-through mapping (`C=1`, `WT=1`) and the
+P2 non-cacheable mapping (`C=0`) using a 1 MiB buffer in the lower arena
+(`0x8D760000`, P2 alias `0xAD760000`), with timer ticks at the 32768 Hz TMU
+rate (about 30.5 us per tick):
+
+| Operation on 1 MiB | P1 ticks | P2 ticks |
+|---|---:|---:|
+| 32-bit copy loop | `0x89F` | `0x16FB` |
+| 32-bit copy loop with `pref` 64 words ahead | `0x6F0` | — |
+| 32-bit fill loop | `0x4F9` | `0x4F8` |
+| `movca.l` fill loop | `0x4F8` | — |
+
+- The P1 copy is about 2.7x faster than the P2 copy; `pref` reduces the P1
+  copy time further (about 1.27x over the plain copy). P1/P2 fill and
+  `movca.l` fill are effectively equal (`0x4F8..0x4F9`), consistent with
+  write buffering / write-through traffic rather than read allocation.
+- Smaller runs showed the same ordering: 4 KiB/64 KiB/256 KiB copies
+  repeated 64/4/1/1 times had the same P1<PREF<P2 pattern, and fills were
+  unchanged between P1/P2. All compared buffers matched (`MIS=0`).
+
+### Store queue / UTLB `[DOC][HW]`
+
+- A read-only scan of the 64 UTLB entries (address array at
+  `0xF6000000 + (i << 8)`, data arrays at `0xF7000000`/`0xF7800000`) found
+  38 valid entries (`[HW]`) and no entry whose VPN covers `0xE0000000`.
+  Under the active MMU, the SH-4A store-queue region `0xE0000000` therefore
+  has no user TLB translation; an explicit TLB insertion or remapping would
+  be required before it could be accessed.
+
+### MERAM direct window `[DOC][HW]`
+
+- Public SH7724 documentation places 128 KiB of MERAM at
+  `0xE8080000..0xE809FFFF` (ICB control at `0xE8000000`) `[DOC]`.
+- A snapshot/write/verify/restore test over the whole `0x20000` bytes at
+  `0xE8080000` observed every write ignored: all `0x8000` longwords remained
+  unchanged (`BAD=0x8000`) and the hash stayed `0xF3694F6F` before and after
+  the attempted pattern writes `[HW]`.
+- Setting `PASCR` bit 7 (`0xFF000070`, readback `0x80000080`), issuing
+  `synco`, writing word 0 and re-reading returned `0`; the full-window test
+  still reported `BAD=0x8000` and unchanged hash, then `PASCR` was restored
+  `[HW]`. The direct `0xE8080000` MERAM window is therefore not writable in
+  the observed OS/MMU state; access through the ICB/control path was not
+  established.
+
+### ILRAM contents `[HW]`
+
+- The full 16 KiB ILRAM window `0xE5200000..0xE5203FFF` read as occupied:
+  `0xFF8` of 4096 longwords were nonzero (8 zero words), FNV-style hash
+  `0xDCCA0778`. Copying the 16 KiB range read-only to a P3 cached
+  destination took `0x1C` ticks. The contents were not modified; the range
+  is not free RAM in this runtime state.
+
+### `0xE500E000` 16 KiB window `[HW][DOC]`
+
+- The SH7734 documentation names `0xE500E000..0xE5011FFF` as OLRAM; the
+  public SH7724 manual lists no OLRAM block `[DOC]`.
+- On XD-G4800 this 16 KiB range responded as read/write RAM: it read
+  `0xFF8` nonzero longwords (hash `0xA3D1C919`), accepted a full-window test
+  pattern with zero verify errors, and after restoring the saved bytes its
+  hash matched `0xA3D1C919` again; the test took `0xFF` ticks `[HW]`.
+  Alias relationships to other on-chip memories were not tested, so the
+  physical block identity beyond this usable 16 KiB window is not proven.
+
+### SH-DMAC0 memory copies and bus blocking `[HW]`
+
+- Live channel state before the copy tests: channels 0 and 3 held nonzero
+  `SAR/DAR/CHCR` state (`CH0: 0xA4CA0034/0x0F560000/0x40004810`,
+  `CH3: 0x0CA523E0/0x0CA52800/0x40105402`); channels 1, 2 and 5 read zero;
+  channel 4 held stale `SAR=0xE5200000`, `DAR=0x0E000000`, `CHCR=0`;
+  `DMAOR=0x0001`, `DMARS0..2=0x00CE/0/0`. Channel 1 was selected after
+  confirming all other channels had `DE=0` and `DMAOR & 6 == 0`.
+- Channel 1 programmed with physical source/destination addresses, auto
+  request, incrementing source/destination, no interrupt, and restored
+  after each test. All transfers matched source (`MIS=0`) at 4 KiB,
+  64 KiB and 512 KiB for each transfer mode:
+
+| Channel-1 mode | 4 KiB total (setup / wait) | 64 KiB total | 512 KiB total |
+|---|---:|---:|---:|
+| burst, longword | `0x16` (`0x16`/0) | `0x163` | `0xB11` |
+| cycle-steal, longword | `0x19` (0/`0x19`) | `0x196` | `0xCB0` |
+| burst, 8-byte | `0x10` (`0x10`/0) | `0x105` | `0x82A` |
+| burst, 32-byte | `0x7` (`0x6`/0) | `0x63` | `0x31C` |
+
+- Burst modes return from setup/polling only after completion: setup time
+  equals total and the wait phase reads 0 (`TE` already set). Cycle-steal
+  returns immediately from programming (`SU=0`), then completes
+  asynchronously while polling (`W` equals total). For 512 KiB, the 32-byte
+  burst is fastest (`0x31C`), followed by 8-byte burst (`0x82A`),
+  cycle-steal longword (`0xCB0`) and burst longword (`0xB11`).
+- CPU/bus interaction `[HW]`: a 256 KiB P1 fill alone took `0x13E` ticks.
+  When issued immediately after starting a 512 KiB burst longword DMA, the
+  same fill measured `0xC4E` ticks, while the DMA transfer itself took
+  `0xB11` ticks. The total matches burst duration plus fill time
+  (`0xB11 + 0x13E = 0xC4F`, within one tick), indicating the CPU was held
+  off the bus during the burst rather than running concurrently at reduced
+  bandwidth.
+
 ### Factory memory-test routines `[STATIC]`
 
 These are test-menu routines, not public add-in APIs; all are destructive to
@@ -474,7 +575,7 @@ the tested region unless noted.
 | `0x8C090550` | INRAM/SHRAM check: tests `0x4000` bytes at `0xFD800000` (byte/word/loop patterns) and restores the RSRAM snapshot from `0x8C9E0000`. |
 | `0x8C090828`, `0x8C0924D2` | SDRAM write/read and loop checks over 10 MiB at P2 `0xAD400000..0xADE00000` (`0x8C092392` returns base `0xAD400000`, `0x8C092398` returns size `0xA00000`). |
 | `0x8C092842` | SDRAM self-refresh check 2: saves VBR to `0xFD80399C`, sets temporary VBR `0xAC002F00` (`0xAC003000 - 0x100`), manipulates RTC/KEYSC/timer/INTC state, writes `0xA4150020`, waits/sleeps and verifies memory before restoring VBR. |
-| `0x8C090D3C` | MERAM check: write/read/loop patterns over `0x80000` bytes at `0xD1000000`. |
+| `0x8C090D3C` | Routine named as MERAM check: write/read/loop patterns over `0x80000` bytes at `0xD1000000`. That address is the P3 graphics-pool region, not the direct `0xE8080000` MERAM window; the direct window ignored writes in the hardware test above. |
 
 The SDRAM test range aliases P1 `0x8D400000..0x8DE00000`, overlapping the
 shared work-buffer region and other runtime areas; these routines are
