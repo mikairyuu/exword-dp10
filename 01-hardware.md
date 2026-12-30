@@ -38,7 +38,9 @@ benchmark results are in `12-toolchain.md`. Observed entry `FPSCR` is
 
 The SoC exposes an SH7724-compatible peripheral layout for most documented
 blocks (`A4xxxxxx` peripherals, `FExxxxxx` on-chip modules), plus
-device-specific blocks such as `0xA44C0000`.
+device-specific blocks such as `0xA44C0000`. Its CPG and memory-controller
+paths also contain CASIO-specific/legacy register behavior at
+`0xA4150028`, `0xA4150044` and `0xFEC10044/48`; see `03-memory-mmu.md`.
 
 ## Clocks and timing `[HW][DOC]`
 
@@ -53,12 +55,54 @@ Verified CPG (`0xA4150000`) register values:
 | LSTATUS | `+0x60` | `0x00000000` |
 
 - Measured core clock: **49.152 MHz**.
-- Decoding FRQCR `0x0F202203` with the public SH7724 field layout (`[DOC]`)
-  gives PLL multiplier x32, F/S/B dividers `/4` and P1 divider `/6`:
-  PLL 196.608 MHz, Iphi/Sphi/Bphi 49.152 MHz, Pphi 32.768 MHz. This matches
-  the measured core clock and the 32768 Hz-class timer input. The FLL
-  fields (`SELXM=01`, `FLF=0x2EE` in FLLFRQ `0x42EE`) are not decoded by
-  the public SH7724 tables and are not decoded here.
+- `FRQCRA` (`A4150000`) layout: `KICK` bit 31, `STC[5:0]` bits 29:24,
+  `IFC[3:0]` bits 23:20, `SFC[3:0]` bits 15:12, `BFC[3:0]` bits 11:8 and
+  `P1FC[3:0]` bits 3:0 (`[DOC]`). The corrected SH7724 Rev.2.00 divider
+  table and Linux `arch/sh/kernel/cpu/sh4a/clock-sh7724.c` use (`[DOC]`):
+
+  | Encoding | `IFC` | `SFC` / `BFC` / `P1FC` |
+  |---:|---:|---:|
+  | `0000` | `/2` | prohibited |
+  | `0001` | `/3` | prohibited |
+  | `0010` | `/4` | `/4` |
+  | `0011` | `/6` | `/6` |
+  | `0100` | `/8` | `/8` |
+  | `0101` | `/12` | `/12` |
+  | `0110` | `/16` | `/16` |
+  | `1000` | `/24` | `/24` |
+  | `1001` | `/32` | `/32` |
+  | `1010` | `/36` | `/36` |
+  | `1011` | `/48` | `/48` |
+  | `1101` | `/72` | `/72` |
+
+  Linux uses validity masks `0x2F7D` for `IFC` and `0x2F7C` for
+  `SFC`/`BFC`/`P1FC`; its `IFC` mask excludes encoding `0001` even
+  though the Rev.2.00 manual lists it as `/3`. Revision 1.00 of the
+  hardware manual misprinted the `SFC` table using `0000: ×1/4` and
+  omitted `IFC: 0010: ×1/4`.
+- Decoding stock FRQCR `0x0F202203` with this table gives `STC=0x0F`
+  (PLL multiplier x32), `IFC=2` (`/4`), `SFC=2` (`/4`), `BFC=2` (`/4`)
+  and `P1FC=3` (`/6`): PLL 196.608 MHz, Iphi/Sphi/Bphi 49.152 MHz,
+  Pphi 32.768 MHz. This matches the measured core clock and the
+  32768 Hz-class timer input. The FLL fields (`SELXM=01`, `FLF=0x2EE`
+  in FLLFRQ `0x42EE`) are not decoded by the public SH7724 tables and
+  are not decoded here.
+- Firmware writes the FRQCR value **`0x0F101203`**
+  (`IFC=1`, `SFC=1`, `BFC=2`, `P1FC=3`) (`[STATIC]`):
+  - the main path `0x8C04C41A` writes it at
+    `0x8C04C87A..0x8C04C888`, restores `0x0F202203` at
+    `0x8C04C8DE..0x8C04C8EC`, and polls `LSTATUS.FRQF` (bit 0) after
+    each KICK;
+  - RSRAM `0xFD8007B2` writes the same value and polls the same bit.
+  - This encoding sets `SFC=1`, which the commercial SH7724 table
+    prohibits. No firmware path writes `SFC=0`.
+- The clock helpers also access CPG offsets `+0x28` (`A4150028`) and
+  `+0x44` (`A4150044`), which are not in the public SH7724 CPG register
+  map (the same offsets hold `PLL2CR` and `SSCGCR` on SH7305-class
+  parts) (`[STATIC][DOC]`). `0xFD803134` and early-image
+  `0x8C000F2C` write `A4150044=0x80000000`, manipulate `PLLCR.PLLE`,
+  write `A4150028=0x07000000` then `0x87000000` and poll bit 31 clear,
+  and write `FCLKACR=0x157` and `SPUCLKCR=0x183`.
 - Timer channel 5 uses a nominal **32768 Hz** input (32.768 MHz peripheral
   clock divided by 1000); measured 32762 ticks per RTC second.
 - Measured instruction throughput at 49.152 MHz:
@@ -92,6 +136,9 @@ Verified CPG (`0xA4150000`) register values:
   the documented 500 MHz maximum. No PLL/STC, bus, peripheral or voltage
   setting was changed; `FRQCR` was restored to `0x0F202203` and
   `MSTPCR2` returned to `0xD7DFF78C`.
+- Measured divider profiles exercised only `SFC=2`. Firmware writes
+  `SFC=1` in `0x0F101203`; no firmware access or hardware measurement
+  of `SFC=0` was found.
 
 ### Module-stop register access map `[STATIC]`
 
@@ -379,9 +426,11 @@ are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 - Sleep, wake and self-refresh handlers live in the relocated RSRAM blob
   (`0xFD8036F4`, `0xFD80384C`, `0xFD801EDC`, `0xFD801F30`) and are entered
   from the main power/board path `0x8C04C1D4` and factory self-refresh tests.
-  No documented safe add-in sleep/wake API was identified; direct STBCR
-  writes or sleep entry would race OS interrupt, cache, clock and RTC state
-  (`[STATIC]`).
+  The standby/self-refresh path toggles `0xFEC10044` bit 10 (legacy BSC
+  `SDCR.RMODE` position) rather than accessing the SH7724 DBSC
+  (`0xFD000xxx`); see `03-memory-mmu.md`. No documented safe add-in
+  sleep/wake API was identified; direct STBCR writes or sleep entry would
+  race OS interrupt, cache, clock and RTC state (`[STATIC]`).
 
 ## Peripheral address map `[STATIC][DOC]`
 
@@ -400,6 +449,7 @@ are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 | `0xA4CA0000` | MMCIF | internal eMMC controller |
 | `0xA4CD0000` | external BLT/Cmod2A accelerator | 1bpp expansion/fill registers; `MSTPCR2` bit 2 gate `[STATIC][HW]` |
 | `0xA4D00000` | SDHI | microSD host, 16-bit register spacing |
+| `0xFEC10000` | SH-4 BSC window | SH7724 public BSC fields at `+0x00..+0x40` plus legacy `FEC10044/48` (`SDCR`/`RTCSR`-style) used by firmware standby paths (`03-memory-mmu.md`) |
 | `0xFD800000` | RSRAM / custom service-control area | firmware references slots at `+0x320..+0x3D6C`; runtime contents are outside the 16 MiB P1 image, but the `0x3594`-byte startup blob at image `0x8C322AD8` is copied to `0xFD800400` and is recoverable statically; `[HW]` range `0xFD803B00..0xFD803D33` (564 bytes) was directly readable by an add-in (`10-rsram-services.md`) |
 | `0xFE000000` | SH-DMAC0 | channel registers at `0xFE008020..`; `DMAOR=0xFE008060`, `DMARS0=0xFE009000` |
 | `0xFE2FFC00` | SPU2 system registers | DSP control at `0xFE2FFD00` / `0xFE3FFD00`; DSP DMA windows `0xFE2FFE00` / `0xFE3FFE00`; DSP memories `0xFE200000..0xFE280000` and `0xFE300000..0xFE380000` |

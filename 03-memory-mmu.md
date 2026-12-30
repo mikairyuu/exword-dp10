@@ -634,12 +634,198 @@ the tested region unless noted.
 |---|---|
 | `0x8C090550` | INRAM/SHRAM check: tests `0x4000` bytes at `0xFD800000` (byte/word/loop patterns) and restores the RSRAM snapshot from `0x8C9E0000`. |
 | `0x8C090828`, `0x8C0924D2` | SDRAM write/read and loop checks over 10 MiB at P2 `0xAD400000..0xADE00000` (`0x8C092392` returns base `0xAD400000`, `0x8C092398` returns size `0xA00000`). |
-| `0x8C092842` | SDRAM self-refresh check 2: saves VBR to `0xFD80399C`, sets temporary VBR `0xAC002F00` (`0xAC003000 - 0x100`), manipulates RTC/KEYSC/timer/INTC state, writes `0xA4150020`, waits/sleeps and verifies memory before restoring VBR. |
+| `0x8C092842` | SDRAM self-refresh check 2: saves VBR to `0xFD80399C`, sets temporary VBR `0xAC002F00` (`0xAC003000 - 0x100`), manipulates RTC/KEYSC/timer/INTC state, calls blob mode 1 (`FD80369A`, which sets `0xFEC10044` bit 10 and enters standby) or falls back to `STBCR=0` + sleep, then verifies memory and restores state. Does not access SH7724 DBSC `FD000xxx`. |
 | `0x8C090D3C` | Routine named as MERAM check: write/read/loop patterns over `0x80000` bytes at `0xD1000000`. That address is the P3 graphics-pool region, not the direct `0xE8080000` MERAM window; the direct window ignored writes in the hardware test above. |
 
 The SDRAM test range aliases P1 `0x8D400000..0x8DE00000`, overlapping the
 shared work-buffer region and other runtime areas; these routines are
 factory-test-only and destructive.
+
+## Memory controller, self-refresh and memory-path observations `[STATIC][DOC][HW]`
+
+### SH7724 DBSC and the Linux reference sequence `[DOC]`
+
+The commercial SH7724 has a DDR-SDRAM bus state controller (DBSC) at
+`H'FD000008..H'FD000060`. The relevant registers are `DBEN` (`+0x10`,
+`ACEN` bit 0), `DBCMDCNT` (`+0x14`, `CMD[2:0]`: `010` PALL, `100`
+REF), and `DBRFPDN0` (`+0x40`: `ARFEN` bit 16, `PDN` bit 2, `DPDN`
+bit 1, `SRFEN` bit 0). `DBCONF` (`+0x20`), `DBTR0..3` (`+0x30..0x3C`),
+`DBRFPDN1/2` (`+0x44/+0x48`) and `DBMRCNT` (`+0x60`) configure memory
+geometry, timings, refresh and mode-register commands. The DBSC uses a
+fixed burst length of 4, sequential burst and CAS latency 3.
+
+The SH7724 hardware manual self-refresh entry sequence is: stop SDRAM
+accesses and mask interrupts; clear `DBEN.ACEN`; clear
+`DBRFPDN0.ARFEN`; write `DBCMDCNT=010` (PALL); write
+`DBCMDCNT=100` (REF); set `DBRFPDN0.SRFEN=1`. Cancellation restores the
+configuration/timing registers, toggles `SRFEN` to cancel self-refresh,
+enables `DBCKECNT.CKEEN`, waits 400 us, reissues PALL/EMRS/MRS with
+burst length 4, issues PALL/REF, re-enables `DBEN.ACEN`, restores
+refresh registers and finally sets `DBRFPDN0.ARFEN=1`.
+
+Linux v2.6.32 `arch/sh/kernel/cpu/shmobile/sleep.S` implements the
+SH7724 subset of that sequence:
+
+| Phase | Writes |
+|---|---|
+| Self-refresh entry | `DBEN=0`; `DBRFPDN0=1`; `DBCMDCNT=2`; `DBCMDCNT=4`; `DBRFPDN0=1` |
+| Self-refresh exit | `DBRFPDN0=0`; four `nop`s; `DBCMDCNT=2`; `DBCMDCNT=4`; `DBEN=1`; `DBRFPDN0=0x00010000` (`ARFEN`) |
+
+### DY800 firmware does not reference the SH7724 DBSC `[STATIC]`
+
+- The 16 MiB P1 image contains no literal reference to `DBEN`,
+  `DBCMDCNT`, `DBRFPDN0` or any other `FD000008..FD000060` DBSC
+  register. The only `FD00xxxx` literals are `FD001000` and
+  `FD001240` in `0x8C06F26A` and `0x8C06F488`; those functions store
+  the two values into RSRAM state words `0xFD803D54/0xFD803D58`
+  (alongside `SH-DMAC0` and non-DBSC peripheral setup) and do not
+  dereference them as MMIO.
+- The relocated RSRAM blob (`0xFD800400..0xFD803993`) contains no
+  `FD00xxxx` literal and no DBSC register access.
+- No DY800 firmware path for DBSC initialization, self-refresh or
+  recovery was found. No DY800 access to `FD000xxx` is documented.
+
+### Firmware access to `FEC10044`/`FEC10048` `[STATIC][DOC]`
+
+The firmware accesses a BSC-style SDRAM control interface at
+`FEC10044`/`FEC10048`:
+
+- `0xFD80392A` sets bit 10 (`0x400`) of `0xFEC10044`;
+  `0xFD803938` clears it.
+- `0xFD80317A` writes `0xFEC10048 = 0xA55A0000` and clears
+  `0xFEC10044`, sets `PLLCR.CKOFF` (`0xA4150024` bit 1), and changes
+  PFC registers `0xA4050158`/`0xA405010C`.
+- `0x8C000F78` in the early image performs the same
+  `0xFEC10048=0xA55A0000`, `0xFEC10044=0`, `PLLCR.CKOFF` and PFC
+  sequence.
+
+On SH7300/SH7305/SH7211-class BSC parts, `0xFEC10044` is `SDCR` with
+bit 10 = `RMODE` (refresh mode: 1 = self-refresh when `RFSH`=1) and
+`0xFEC10048` is `RTCSR`. The public SH7724 BSC register table omits
+`0xFEC10044..0xFEC10050` and places DDR control in the DBSC instead.
+The firmware does not reference the SH7724 DBSC range; the observed
+SDRAM-control toggles are `0xFEC10044` bit 10 via `FD80392A`/`FD803938`
+and the `0xFEC10048=0xA55A0000`/`0xFEC10044=0` sequence in
+`FD80317A` and `0x8C000F78`. The bit semantics of `0xFEC10044` on
+DY800 hardware have not been measured by register writes.
+
+#### Factory SDRAM self-refresh test `0x8C092842`
+
+`0x8C092842` performs the following sequence:
+
+1. Saves and clears RTC/KEYSC/TMU/INTC-related registers and saves the
+   original `VBR` at `0xFD80399C`; sets temporary `VBR=0xAC002F00`
+   and masks interrupts (`SR` BL set).
+2. Fills/checks the `10 MiB` SDRAM test window at P2
+   `0xAD400000..0xADE00000` (`0x8C092392` returns base, `0x8C092398`
+   returns size).
+3. If `*0xFD803A04 & 0xFFFF0000 == 0xFD800000`, calls the blob entry
+   with mode 1 (`FD80369A`). Otherwise it only writes `STBCR=0` and
+   executes `SLEEP` (CPU sleep, not software standby).
+4. Restores `VBR`, RTC/KEYSC/TMU/INTC state, clears the test window
+   state and checks the pattern after wake.
+
+No DBSC register is touched in this path.
+
+#### Standby and recovery helpers `[STATIC]`
+
+- **`0xFD80369A` (mode-1 entry / self-refresh wrapper):** masks
+  interrupts and clears `FPSCR.PR/SZ`, switches to the RSRAM stack via
+  `FD801E98(1)`, sets `FEC10044` bit 10 via `FD80392A`, calls
+  `FD803614`, clears `FEC10044` bit 10 via `FD803938`, restores the
+  caller stack and returns. It changes no PLL/S-clock divider.
+- **`0xFD803614` (standby entry):** saves `VBR` at `FD803990` and
+  installs a temporary `VBR`; if `FEC10044` bit 10 is set, sets
+  `PLLCR.CKOFF`; clears bit 31 of `0xA4150028`; sets `STBCR.STBY=1`,
+  clears `RSTBY`, executes `SLEEP` (software standby/context-retaining
+  low-power state), then restores `0xA4150028` bit 31, clears
+  `PLLCR.CKOFF`, clears `STBCR`, and restores `VBR`.
+- **`0xFD8036F4` and `0xFD80384C` (standby/context paths):** both save
+  `SR`/`VBR`, configure cache/VBR state, snapshot INTC registers to
+  `0xFD803E00` (`FD802D34`), invoke the CPU/FPU/context save-and-sleep
+  helper `FD801EDC` (restored at `FD801F30`), and run clock/PFC setup
+  through `FD803134`/`FD8031F0`/`FD80317A`. `FD80384C` additionally
+  brackets the path with `FD80392A` (set `FEC10044` bit 10) and
+  `FD803938` (clear it).
+- **`0xFD803134` (clock/power setup):** accesses CPG offsets
+  `+0x44` (`A4150044=0x80000000`) and `+0x28` (`A4150028=0x07000000`
+  then `0x87000000`, polling bit 31 clear), sets `A4150008=0x157`,
+  `A415003C=0x183` and manipulates `PLLCR.PLLE`. Those offsets are not
+  in the public SH7724 CPG map (they match SH7305 `SSCGCR`/`PLL2CR`
+  addresses).
+- **`0xFD80392A` / `0xFD803938`:** read-modify/write
+  `0xFEC10044` bit 10; these are the set/clear primitives used around
+  the standby paths.
+- **`0xFD801FC4` (wake trampoline):** writes `A4520004=0xA507`
+  (RWDT key `A5`, `TME=0`, `CKS=111`), sets `SP=0xE52007FC` (top of
+  the ILRAM stack area) and jumps through `*0xFD8039AC` (normally
+  `FD8033BC`). `FD801EDC` also programs `BAR` (`0xA4150040`) with
+  `FD801F30` before `SLEEP`; `FD801F30` restores context, writes the
+  same RWDT key/stop value and sets `BAR` to `0xA4800000`.
+- **`0x8C04C41A` (main power/resume path):** calls blob mode 0/2/3
+  services, and on the state-2 resume branch writes FRQCR
+  `0x0F101203` (`IFC=1`, `SFC=1`, `BFC=2`, `P1FC=3`), polls
+  `LSTATUS.FRQF`, runs board/device reinitialization steps including a
+  `0xA00`-byte copy from `0x8C000000` through the memcpy wrapper, and
+  restores FRQCR `0x0F202203`. It has no DBSC access and no general
+  clock-switching API.
+
+No syscall or gateway-table entry references these routines. They
+read or write private VBR, INTC, cache, stack, MMC and board state.
+The non-stock FRQCR value `0x0F101203` is written in the main resume
+path `0x8C04C41A` and in RSRAM `0xFD8007B2`; its effective clock
+ratio and memory-retention behavior have not been measured.
+
+### SuperHyway arbitration `[DOC][STATIC]`
+
+The SuperHyway packet router exposes priority control registers
+`PRPRICR0..10` at `0xFF800028..0xFF800078` and `PRLCKCR` at
+`0xFF800018`. Request resource 0 targets the DBSC and resource 1 all
+other targets; both select the highest priority value, with full LRU
+among equal priorities. Response resources use fixed priority:
+
+`DBG > DMAC0 > DMAC1 > ICB > SH-X2 > RSRAM > HPB > HPB2 > DBSC > BSC > SPU`
+
+Default initiator priority values are: `ICB = 0xF`; `SH-X2 = 0x8`
+(or `0xC` when `SR.BL=1`); `2DG = 0x8` for command start / `0x9`
+otherwise; `DBG = 0x8`; `DMAC0`, `DMAC1`, `SPU2`, `ATAPI` and `ETHER`
+output fixed value `0x0`. `PRPRICR` `PRIEN=10` selects a register
+priority `PRI[3:0]` instead of the initiator output (`PRIEN=01`
+default, `00` normal, `11` prohibited). No DY800 firmware write to
+`PRPRICR`/`PRLCKCR` was found.
+
+### SDRAM burst and bus-contention observations `[DOC][HW]`
+
+- SH7724 DBSC uses fixed burst length 4, sequential burst and CAS
+  latency 3; `DBMRCNT` is a mode-register command register, not a
+  runtime burst-length knob. A 32-byte SuperHyway request is issued as
+  two DDR burst-of-4 commands separated by an idle cycle at 32-bit bus
+  width. DY800 firmware does not expose DBSC initialization or timing
+  changes.
+- For SH-DMAC0, existing hardware measurements show a strong
+  dependence on transfer size and mode: for a 512 KiB copy, 32-byte
+  burst (`0x31C` ticks) is faster than 8-byte burst (`0x82A`),
+  cycle-steal longword (`0xCB0`) and burst longword (`0xB11`), all
+  with matching data. A burst transfer blocks concurrent CPU memory
+  access for the burst duration (a 256 KiB CPU fill issued during a
+  512 KiB burst took `0xC4E` ticks, equal to burst duration plus
+  standalone fill). Manual `CHCR.LCKN` in cycle-steal mode releases
+  the bus between read and write, but that combination has not been
+  measured on DY800.
+- Cache and bus measurements on DY800:
+  - P1 cached/write-through PMB mapping (`C=1`, `WT=1`) is about 2.7x
+    faster than P2 uncached (`C=0`) for a 1 MiB 32-bit copy; `pref`
+    64 words ahead improves the P1 copy from `0x89F` to `0x6F0`.
+  - A temporary P0/P3 UTLB mapping with `C=1`, `WT=0` (copy-back) gave
+    fill/read-sum timing matching or slightly better than P1 cached
+    (`0x27D/0x164` vs `0x27C/0x170` per 32 x 16 KiB) and required
+    explicit `OCBWB` + `SYNCO` for write-back visibility.
+  - Store-queue copies were slightly slower than P1 cached `pref`
+    copies (`0x3E1` vs `0x377` ticks for 512 KiB); P2 uncached fills
+    were about 3.9x slower and read-sums about 6.8x slower than P1.
+  - Cached and uncached aliases of the same data were coherent after
+    explicit `OCBWB`/`SYNCO`; without flush a copy-back store remained
+    invisible through the P2 alias.
 
 ## Allocators and static tables `[STATIC]`
 

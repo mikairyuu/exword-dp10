@@ -165,6 +165,14 @@ flows, while mode 1 has two independent callers: a board/power caller and
 the SDRAM self-refresh check. The hardware sleep depth for each call is not
 documented in the image.
 
+## 2A. Memory-controller relation `[STATIC][DOC]`
+
+The blob does not access the SH7724 DBSC (`0xFD000xxx`). Its
+self-refresh/standby paths toggle `0xFEC10044` bit 10 via `FD80392A`/
+`FD803938` and use the legacy BSC-style `SDCR`/`RTCSR` pair
+`0xFEC10044`/`0xFEC10048` (see `03-memory-mmu.md`). No syscall or
+gateway-table entry references these paths.
+
 ## 3. Relocated function inventory `[STATIC]`
 
 Static code recovery identifies 87 normal functions inside
@@ -265,17 +273,17 @@ Static code recovery identifies 87 normal functions inside
 | `0xFD802FD4` | cache | Synchronize/scan-purge-invalidate cache arrays via F4000000; InvalidateCacheBlock. |
 | `0xFD80304A` | cache | Call cache scan helper then set CCR bits 0x808 and invalidate. |
 | `0xFD803068` | power/sleep | Save SR, switch/prepare stack, snapshot INTC, cache/clock state for sleep path. |
-| `0xFD803134` | clock/power | Program A4150008/3C/10/24/28/44 clock/power config. |
-| `0xFD80317A` | board/power | Program FEC10048/44, A4150024, A4050158/A405010C. |
-| `0xFD8031F0` | power/reset | Configure PFC/clock/peripheral registers then enter halt loop (sleep/reset path). |
+| `0xFD803134` | clock/power | Program CPG/PFC state: write `A4150044=0x80000000`, clear/set `PLLCR.PLLE` (`A4150024`), write `A4150028=0x07000000` then `0x87000000` and poll bit 31 clear, write `FCLKACR=0x157` (`A4150008`), `SPUCLKCR=0x183` (`A415003C`). `A4150028/44` are not public SH7724 CPG registers (SH7305 `PLL2CR`/`SSCGCR` offsets). |
+| `0xFD80317A` | board/power | Write `FEC10048=0xA55A0000`, `FEC10044=0`, set `PLLCR.CKOFF` (`A4150024` bit 1), set PFC `A4050158` bit 15, clear `A405010C` bits 8-9. On legacy BSC parts `FEC10044` is `SDCR` and `FEC10048` is `RTCSR`. |
+| `0xFD8031F0` | power/reset | Configure PFC/clock/peripheral registers including `FEC1002C`/`FEC10044=0` (`SDCR` clear on legacy BSC mapping), then enter halt loop (sleep/reset path). |
 | `0xFD8033BC` | sleep/wake | Standby/sleep state machine: cache/INTC/FD8039A9/FD8031F0, VBR handling, jump to 0xA4800000 or 0xA0000000 via computed target (0xFD8030FE). |
-| `0xFD8035C6` | sleep/wake | Loop calling FD8033BC; sets A4150020/A4150040=FD801FC4 and FD8039AC=FD8033BC. |
-| `0xFD803614` | wake | Save current VBR to FD803990, clear A4150020 and A4150024 bit1/A4150028 bit31. |
-| `0xFD80369A` | wake/self-refresh | Mode-1 entry path: stack guard, FD80392A, FD803614, FD803938 sequence. |
-| `0xFD8036F4` | power/sleep | Standby/sleep entry setup with FD8035C6 conditional, SR save, INTC snapshot FD803E00, context save FD801EDC, cache/clock setup. |
-| `0xFD80384C` | power/sleep | Alternate low-power entry: cache/INTC context, clock/PFC setup, FD80392A/FD803938, FD801EDC path. |
-| `0xFD80392A` | power | Set FEC10044 bit 0x400. |
-| `0xFD803938` | power | Clear FEC10044 bit 0x400. |
+| `0xFD8035C6` | sleep/wake | Loop calling `FD8033BC`; writes `STBCR` bits, sets `A4150040=FD801FC4` and `FD8039AC=FD8033BC`. |
+| `0xFD803614` | wake/standby | Save VBR to `FD803990`, install temporary VBR; if `FEC10044` bit 10 is set, set `PLLCR.CKOFF`; clear `A4150028` bit 31, set `STBCR.STBY=1` and clear `RSTBY`, execute `SLEEP`, then restore `A4150028` bit 31, clear `CKOFF`, clear `STBCR` and restore VBR. |
+| `0xFD80369A` | wake/self-refresh | Mode-1 entry path: mask interrupts/FPSCR, switch to RSRAM stack via `FD801E98(1)`, set `FEC10044` bit 10 (`FD80392A`), enter standby/sleep via `FD803614`, clear `FEC10044` bit 10 (`FD803938`), restore stack. It does not change PLL/S-clock dividers and does not access SH7724 DBSC `FD000xxx`. |
+| `0xFD8036F4` | power/sleep | Standby/sleep entry setup: save SR/VBR, cache/CCR setup, INTC snapshot `FD803E00` (`FD802D34`), context save/sleep `FD801EDC`/`FD801F30`, and clock/PFC/refresh setup through `FD80317A`/`FD803134`/`FD8031F0`. No DBSC access. |
+| `0xFD80384C` | power/sleep | Alternate low-power entry: save SR/VBR, cache/INTC snapshot, context save/sleep `FD801EDC`, clock/PFC setup `FD803134`, bracketed by `FD80392A` (set `FEC10044` bit 10) and `FD803938` (clear it). No DBSC access. |
+| `0xFD80392A` | power | Set `FEC10044` bit 10 (`0x400`), matching legacy BSC `SDCR.RMODE` self-refresh-mode control. |
+| `0xFD803938` | power | Clear `FEC10044` bit 10 (`0x400`), matching legacy BSC `SDCR.RMODE`. |
 
 
 ### Additional leaf/vector helpers not in the normal-function table
@@ -291,8 +299,8 @@ helpers, exception-return stubs, or continuation/trampoline code.
 | `0xFD800DF2` | stub | `rts`/`nop` leaf stub |
 | `0xFD800E38` | MMCIF IRQ | MMCIF interrupt setup variant touching `A40800B0`/`A40800F0` |
 | `0xFD801E50` | vector | `rte`/`nop` stub (`VBR` is set to `0xFD801E50 - 0x100 = 0xFD801D50` in sleep paths) |
-| `0xFD801F30` | wake/context | Continuation after `sleep` at `0xFD801F2E`: restores FPU/GPR/banked registers from `FD803F00` and returns |
-| `0xFD801FC4` | wake/trampoline | `SLEEP` wake trampoline: writes `A4520004 = 0xA507`, sets `SP = E52007FC`, and jumps through `*0xFD8039AC` (normally `FD8033BC`) |
+| `0xFD801F30` | wake/context | Continuation after `sleep` at `0xFD801F2E`: clears `STBCR` bit 5, writes `BAR` (`A4150040`)=`0xA4800000`, writes RWDT `RWTCSR` (`A4520004`)=`0xA507`, restores FPU/GPR/banked registers from `FD803F00` and returns |
+| `0xFD801FC4` | wake/trampoline | `SLEEP` wake trampoline: writes RWDT `RWTCSR` (`0xA4520004`) = `0xA507` (key `A5`, `TME=0`, `CKS=111`, stopping the RWDT), sets `SP = 0xE52007FC` in ILRAM, and jumps through `*0xFD8039AC` (normally `FD8033BC`) |
 | `0xFD802150`, `0xFD802350` | vector | Additional `rte`/`nop` stubs in the vector/code pocket |
 | `0xFD802364` | state | Ensure upper byte of `FD800010` is `0xCA00`; returns current value |
 | `0xFD80237C` | state | Copy 16 bytes `FD803980 -> FD800000` |
