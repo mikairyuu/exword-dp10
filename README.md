@@ -76,8 +76,9 @@ XD-G4800.
     surface/clock lifecycle, rendering paths, capability audit and direct
     MMIO contract.
 12. [`12-toolchain.md`](12-toolchain.md) — upstream `sh-elf` toolchain
-    build, compiler/configuration flags, runtime libraries, SH calling
-    convention and firmware-boundary ABI requirements.
+    build, soft-float and hard-float compiler/configuration flags, runtime
+    libraries, SH calling convention and firmware-boundary ABI, verified
+    FPU capabilities, state preservation and benchmarks.
 
 ## License
 

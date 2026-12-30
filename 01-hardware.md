@@ -29,6 +29,12 @@ Device: **CASIO EX-word XD-G4800**, DATAPLUS 10 platform, firmware family
 | MMUCR (`0xFF000010`) | AT=1; values observed: `0xA4004181` in firmware and `0x78009981` in user mode |
 | CCR (`0xFF00001C`) | `0x00000105` (OCE+ICE enabled, copy-back) |
 | Add-in entry SR | `0x40000100` (privileged, Q=1, interrupts enabled, FPU enabled) |
+| FPU | SH-4A on-chip FPU, single and double precision; 16x32-bit registers x 2 banks, `FPUL`, `FPSCR`; PVR VER `0x30` includes `FPCHG`/`FSCA`/`FSRRA` |
+
+FPU arithmetic, conversions, graphics instructions, state preservation and
+benchmark results are in `12-toolchain.md`. Observed entry `FPSCR` is
+`0x00040001` (`FR=0`, `SZ=0`, `PR=0`, `DN=1`, `RM=1`) and `FPUL` is
+`0x00004000`. `[HW]`
 
 The SoC exposes an SH7724-compatible peripheral layout for most documented
 blocks (`A4xxxxxx` peripherals, `FExxxxxx` on-chip modules), plus

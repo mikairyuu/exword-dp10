@@ -88,6 +88,9 @@ Header fields:
 - At add-in entry:
   - `SR = 0x40000100`: privileged mode, interrupts enabled, FPU enabled
     (`FD=0`).
+  - Observed FPU state: `FPSCR = 0x00040001` (`FR=0`, `SZ=0`, `PR=0`,
+    `DN=1`, `RM=1`) and `FPUL = 0x00004000`; these are runtime values,
+    not guaranteed constants.
   - `SP` is in the P1 stack region (`0x8D1FFF78` during normal invocation).
   - Invocation block resides at `0x8C7C61B4`.
   - Dispatcher pointer at `0x74000000` resolves to `0x8C5381C4`.
@@ -103,8 +106,14 @@ Header fields:
 - Firmware boundaries using by-value aggregates, narrow `char`/`short`
   parameters/returns, or `double` parameters under `-m4a-nofpu` use
   `__attribute__((renesas))`; struct types using Renesas bitfield layout also
-  carry that attribute. Details and build configuration are in
-  `12-toolchain.md`.
+  carry that attribute.
+- Hard-float add-ins (`-m4a-single` or `-m4a`) pass `float`/`double` scalar
+  arguments and results in FPU registers/`DR` pairs rather than general
+  registers. Keep firmware calls on integer/pointer interfaces; no
+  floating-point firmware function boundary has been hardware-validated.
+- Hard-float startup must save and restore `FPSCR`, `FPUL`, and both FPU
+  register banks and set the mode-appropriate default `FPSCR`; details,
+  capabilities and benchmarks are in `12-toolchain.md`.
 
 ## D01 loader entry points `[STATIC]`
 
@@ -232,8 +241,18 @@ nop
 ## Exception and interrupt entry `[STATIC][DOC]`
 
 - `VBR` in firmware: `0x8C0B2808`.
-- General handler: `0x8C0B2908`.
-- The general handler saves `SSR`, `SPC`, `FPSCR`, `PR` and banked registers;
-  reads `TRA` (`0xFF000020`) and `EXPEVT` (`0xFF000024`); handles exception
-  code `0x160` (`TRAPA`) by using `TRA` as an index, adjusting `SPC`/`SSR`,
-  and returning via `RTE`.
+- General handlers at `0x8C0B2908` and `0x8C0B2C08` save `SSR`, `SPC`,
+  `FPSCR`, `PR` and banked integer registers, and restore them through the
+  epilogue at `0x8C0B2E92`; they do not save or restore the FPU register
+  banks `FR0..FR15`/`XF0..XF15`. They read `TRA` (`0xFF000020`) and
+  `EXPEVT` (`0xFF000024`), handle exception code `0x160` (`TRAPA`) by using
+  `TRA` as an index, adjust `SPC`/`SSR`, and return via `RTE`. `[STATIC]`
+- Multiple firmware file, display, audio and memory service paths save the
+  caller `FPSCR`, mask it with `0xFFE7FFFF` (clearing `PR` and `SZ`) during
+  internal work, and restore the original value afterward. `[STATIC]`
+- Hardware tests with patterned `FPSCR`, `FPUL`, and both FPU banks observed
+  bit-identical state after a firmware file open/close call and across an
+  interrupt-enabled spin in both hard-float configurations; because the
+  interrupt path does not save the FPU banks, add-ins should save/restore
+  full FPU state around firmware calls that may use FPU instructions. See
+  `12-toolchain.md`. `[HW][STATIC]`
