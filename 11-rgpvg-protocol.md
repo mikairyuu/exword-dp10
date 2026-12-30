@@ -947,8 +947,7 @@ the descriptor and ownership model above:
   surfaces were released from the active list and destroyed; final pool
   `USED=0`, `MAX=0x38400`, object-allocator current `0xF040`, peak
   `0xF108`, and restore of `MSTPCR2` bit31 returned `D7DFF78C` with
-  post-restore `FLAGS=0000 DIFF=00`. Signature checks passed `60/60`
-  and both measurement phases ended with `RESULT OK`.
+  post-restore `FLAGS=0000 DIFF=00`.
 
 - Verified RGB565 blit throughput `[HW]`: selector 65 opaque unscaled
   blits copy pixel-exactly (mismatch 0, expected CRCs) at 32x32
@@ -992,7 +991,7 @@ the descriptor and ownership model above:
   not establish a solid-fill or alpha-blend pixel result through this
   path. The direct fill path `0x8C2747BC` is separately verified in
   5.1.2. Entry `66`/`0x270FAA` is the image-draw path; its normal image
-  mode was later exercised and verified in 5.1.2.
+  mode is hardware-verified in 5.1.2.
 
 - Selector 79 colour-matrix observation `[HW][STATIC]`: the 20-float
   block is a 4x4 RGBA colour matrix followed by four RGBA offsets, not
@@ -1003,8 +1002,8 @@ the descriptor and ownership model above:
   validation result `0`, fresh `S3`, `BCC=1`, and `COST=0xAE` packet
   words each (`0x18F -> 0xE1 -> 0x33`); their output did not match
   nearest-neighbour scale or rotation expectations
-  (`SCALE MIS=0x95FE`, `ROT MIS=0x95FF`). A pixel-exact colour-matrix
-  result has not yet been measured. Detail is in section 5.6.
+  (`SCALE MIS=0x95FE`, `ROT MIS=0x95FF`). No pixel-exact colour-matrix
+  output has been measured. Detail is in section 5.6.
 
 - App-RAM/LCD framebuffer GPU observation `[HW]`: 64x64 RGB565 descriptors
   over add-in BSS (`0x74000060`, stride `-128`) and the LCD framebuffer
@@ -1117,10 +1116,9 @@ the descriptor and ownership model above:
   `(stride*y+x)*2` back to `MLDSA1R=0xD1000000`. The panel visibly
   retained all four one-shot updates and showed the eight source colour
   bands stacked top-to-bottom in the 480-wide window centered at
-  physical columns 24..503. In the same run `STR8 FLIP` (normalized
-  negative-stride target with negative Y scale) failed pixel matching
-  (`MIS=0x4F66`), so the verified strip path uses raw positive-stride
-  targets. One-shot completion waits for the 480x80 updates were
+  physical columns 24..503. A normalized negative-stride target with
+  negative Y scale mismatched pixel matching (`MIS=0x4F66`), so the
+  verified strip path uses raw positive-stride targets. One-shot completion waits for the 480x80 updates were
   `0x286/0x106/0xBD/0xDA` ticks (~19.7/8.0/5.8/6.6 ms at 30.52
   us/tick); selector-66 submission was mostly 13-17 ticks with one
   `0xBCA`-tick outlier, and CPU buffer checks immediately after
@@ -1184,14 +1182,13 @@ the descriptor and ownership model above:
   (`280.6 ms`), about `1403 us` per blit (`712.6 fps`,
   `FPSX100=0x11661`), with average submission 4 ticks and average wait
   41 ticks per blit.
-- End-of-run cleanup `[HW]`: active-list references were released
-  before destroy, object tree/active list returned to empty, pool
-  `USED=0` (`MAX=0x38400`), object allocator current was `0xF040` with
-  peak `0xF1D0`, and `MSTPCR2` was restored
-  `0x57DFF78C -> 0xD7DFF78C`. Live GPU reads returned zero, post-restore
-  state delta was 0, identity predicates passed (SR transient
-  `0x40000101 -> 0x40000100`; MMUCR raw value changed with AT set), and
-  the run ended with result OK.
+- Teardown cleanup `[HW]`: active-list references are released before
+  destroy, object tree/active list return to empty, pool `USED=0`
+  (`MAX=0x38400`), object allocator current is `0xF040` with peak
+  `0xF1D0`, and `MSTPCR2` restores `0x57DFF78C -> 0xD7DFF78C`. Live GPU
+  reads return zero, post-restore state delta is 0, and identity
+  predicates hold (SR transient `0x40000101 -> 0x40000100`; MMUCR raw
+  value changes with AT set).
 
 ### 5.2 Format normalization and pixel operations
 
@@ -1564,10 +1561,10 @@ geometric transform.
   destination format; for format `3` (RGB565) it packs R bits 31:27 into
   15:11, G bits 23:18 into 10:5, and B bits 15:11 into 4:0. This matches
   the paint colour fields and `0x26E6E0` colour packet conversion. This
-  path is independent of the pseudo source descriptor used in the earlier
-  failed fill attempt; pixel output of `0x2747BC` is hardware-verified in
-  5.1.2 (pixel-exact RGB565 fills, with an alpha-tagged colour written
-  opaquely under parameter `0x1104=0x2001`).
+  path is independent of the pseudo source descriptor test; pixel output
+  of `0x2747BC` is hardware-verified in 5.1.2 (pixel-exact RGB565 fills,
+  with an alpha-tagged colour written opaquely under parameter
+  `0x1104=0x2001`).
 - **Selector 61 raw-image pointer path.** `0x271340` checks the
   source-pointer alignment using `0x270C70` (`4`-byte for 32 bpp,
   `2`-byte for 16 bpp), derives bpp with `0x276C70`, and stores
@@ -1598,8 +1595,8 @@ geometric transform.
   `0x8C6B46E0` derived total is `0x22498` bytes for the default
   configuration. Surface backing stores are allocated separately
   from `0x8C17207A` (top-down first-fit over the `0xA0000` byte pool
-  at `0xD1000000`). The failed `480x320` create after a `240x160`
-  create is therefore a contiguous-free-block/allocator constraint,
+  at `0xD1000000`). A `480x320` create after a `240x160`
+  create fails because of a contiguous-free-block/allocator constraint,
   not a total pool-size overflow. Direct hardware allocator probes
   place the idle largest free block at `0x4AB80` bytes
   (`0xD1000000..0xD104AB80`), smaller than the `0x4B000`-byte 480x320
@@ -1630,8 +1627,10 @@ geometric transform.
   `0x270FAA`/`0x26F0B2` (`0x1B00..0x1B03` fill-state paint branches);
   selector 79 colour-matrix pixel output; coherent GPU/CPU access to
   app RAM or the LCD framebuffer through masked physical addresses;
-  full 480x320 contiguous target; selector-66 completion fence; and
-  sustained frame-rate timing.
+  a full 480x320 contiguous R-GPVG target; the selector-66 completion
+  fence; and sustained R-GPVG image-draw frame timing. Full-frame
+  presentation via 2D-DMAC and direct LCDC double-buffering is covered
+  in `08-graphics.md`.
 
 ## 6. Capability audit and negative findings `[STATIC][SDK][DOC]`
 

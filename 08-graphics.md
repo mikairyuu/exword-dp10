@@ -54,36 +54,34 @@
   `VG_GPU_*` API names (`0x8C299BCC`, table `0x8C29A56C` and mirror
   `0x8C6B42E8`), but no syscall or `0xFD800xxx` gateway to that API was
   found in this snapshot.
-- Hardware-observed `[HW]`: with the R-GPVG clock enabled, the internal
-  R-GPVG library path produced pixel-exact RGB565 surface blits from
-  32x32 through 160x120, direct solid fills, vertical flip via an
-  alternate row-base descriptor, and context matrix/paint state
-  transitions; 200 sustained 160x120 blits with bounded S3 waits and
-  credit refresh after confirmed completion averaged about 712.6 fps.
-  Selector-66 image draw (`0x270FAA`) was pixel-exact in normal image
-  mode and produced pixel-exact nearest-neighbour scale(2,2) output into
-  the context's embedded 448x224 RGB565 P3 target (`ctx+0xB88`); the LCD
-  framebuffer remained unchanged. The context target was redirected to
-  a 480x32 P3 slice and scale(2,2) filled all `0x3C00` pixels
-  pixel-exactly; direct LCDC config with 480-pixel stride programmed
-  `MLDMLSR=0x3C0`, completed the one-shot update, and a subsequent
-  528x320 config restored the normal LCD framebuffer/timing. Redirecting
-  the selector-66 target to LCD framebuffer or add-in BSS aliases left
-  all tested pixels unchanged. Raw positive-stride 480x80 P3 targets
-  were drawn pixel-exactly with selector-66 scale(2,2), including
-  selector-25 translation for four strips; four one-shot LCDC updates
-  (`x=24`, `y=0/80/160/240`) were visibly retained across the full
-  480x320 centered area. A 32-bit-store CPU 2x nearest-neighbour scaler
-  from 240x160 to 480x320 was pixel-exact at about 41.9 fps, and
-  full-screen `sys_refresh` took about 31.1 ms. The 2D-DMAC directly
-  scaled RGB565 240x160 to 480x320 into the centered LCD framebuffer
-  pixel-exactly (~5.0 ms); a 60-frame two-half pipelined presentation
-  averaged ~15.90 ms/frame (~62.9 fps), with a visible moving diagonal
-  seam on the changing checkerboard. Hand-built descriptors
-  targeting masked physical framebuffer/add-in RAM addresses validated
-  and completed on other GPU paths but did not produce matching CPU
-  readback; see `11-rgpvg-protocol.md` for commands, registers, surface
-  details and negative results.
+- Hardware-observed `[HW]`: the internal R-GPVG library path produces
+  pixel-exact RGB565 output for surface blits (32x32 through 160x120),
+  direct solid fills, vertical-flip descriptors, context matrix/paint
+  state, and selector-66 image draw in normal image mode. Selector-66
+  scale(2,2) produces pixel-exact nearest-neighbour 2x output into the
+  context's embedded 448x224 RGB565 P3 target (`ctx+0xB88`); the target
+  descriptor can be redirected to raw positive-stride P3 strips such as
+  480x32 or 480x80. Redirecting selector-66 to LCD framebuffer or
+  add-in BSS aliases leaves all tested pixels unchanged. Direct LCDC
+  config (`0x8C03D260`) supports custom stride (480 pixels), partial
+  windows and full-frame updates. The 2D-DMAC scales RGB565 240x160 to
+  480x320 pixel-exactly into centered LCD physical `0x0CA00030` (about
+  5.0 ms standalone and 7.1-7.6 ms concurrently with LCDC scanout).
+  Double-buffering that framebuffer with a 480x320 RGB565 OS-heap
+  framebuffer sustains 300 changing frames at 485 ticks/frame
+  (~14.8 ms, 67.5 fps) free-running and 547 ticks/frame (~16.7 ms,
+  59.9 fps) with 546-tick pacing, with about 0.56 ms/frame CPU
+  presentation work; moving content tears at both edges because a
+  direct LCDC one-shot starts asynchronously to panel scan. VEU and BEU
+  are accessible with `MSTPCR2` bits 22 and 24 cleared and copy 240x160
+  RGB565 P3-to-P3 at 1:1 in 31/34 ticks. A 32-bit-store CPU 2x
+  nearest-neighbour scaler is pixel-exact at about 41.9 fps and a
+  full-screen `sys_refresh` takes about 31.1 ms. Hand-built descriptors
+  targeting masked physical framebuffer/add-in RAM addresses validate
+  and complete on other GPU paths but do not produce matching CPU
+  readback; see `11-rgpvg-protocol.md` for commands, registers,
+  surface details and negative results.
+
 - For an add-in, the usable graphics surface without a custom driver is:
   write RGB565 pixels to the framebuffer (`P2 0xACA00000`), then call the
   public syscall dispatcher entry `0x01` with `(r4=-48,r5=0,r6=528,r7=320)`
@@ -434,7 +432,7 @@ Main function-table entries (index/offset from `0x8C178FC8`):
   codes to the `0xFE600000` GPVG/R-GPVG handler and uses `IPRG` priority 8.
   This is a DP10-specific firmware mapping.
 
-## Other graphics/video accelerator apertures `[STATIC][DOC]`
+## Other graphics/video accelerator apertures `[STATIC][DOC][HW]`
 
 | Base | Block | Observed in DY800 snapshot |
 |---:|---|---|
@@ -447,50 +445,85 @@ Main function-table entries (index/offset from `0x8C178FC8`):
 | `0xFE960000` | VOU (video output unit) | public SH7724 address `[DOC]`; no literal reference found in snapshot `[STATIC]` |
 | `0xFFE80000` | 2DG (public SH7734 address) | no reference in snapshot `[STATIC]` |
 
-- 2D-DMAC hardware verification `[HW]`: firmware routines `0x8C006BEE`
+- 2D-DMAC hardware behavior `[HW]`: firmware routines `0x8C006BEE`
   (with clock wrappers `0x8C006BB0`/`0x8C006BCC`) and `0x8C007F7E`
   program CH0 registers `0xFEA00014/20/80..0x90` for RGB565 rectangle
   copies with `SFMT=DFMT=0x04200003` (line width 1056 bytes, packed
-  format 3) and poll `CH0CTRL.DMAEN`. With MSTPCR2 bits 10 and 26
-  cleared, direct CH0 1:1 copy and `CH0CTRL.MX`/`MY` 2x magnification
-  were pixel-exact inside LCD-framebuffer tiles (`MIS=0`). A full
-  240x160 RGB565 P3 source at `0xD1000000` scaled to 480x320 centered
-  at LCD physical `0x0CA00030` (24-pixel margins) with `MIS=0` over all
-  153,600 pixels (`P00=0xF800`, center `0x001F`); the low-29 alias
-  `0x11000000` failed. A full CH0 transfer took `0xA5`/`0xA6` ticks
-  (~5.0-5.1 ms). An asynchronous two-half presentation benchmark
-  (480x160 top/bottom, scaling the next half while the other half is
-  scanned out, 60 alternating-source frames) averaged 521 ticks per
-  frame (~15.90 ms, ~62.9 fps; total `0x7A27` ticks = 954 ms). Direct
-  LCDC 480x320 took 475 ticks (~14.50 ms); half scans took
-  249/253 ticks (~7.60/7.72 ms), while the 2DDMAC half transfers took
-  about 111 ticks (~3.4 ms) each and overlapped the scan. The changing
-  checkerboard showed a moving diagonal line/seam artifact during
-  two-half refresh; single full-frame display was clean.
+  format 3) and poll `CH0CTRL.DMAEN`. With `MSTPCR2` bits 10 and 26
+  cleared, direct CH0 1:1 copies and `CH0CTRL.MX`/`MY` 2x magnification
+  are pixel-exact inside LCD-framebuffer tiles. A full 240x160 RGB565 P3
+  source at `0xD1000000` scales to 480x320 centered at LCD physical
+  `0x0CA00030` (24-pixel margins) with zero mismatches over all 153,600
+  pixels (`P00=0xF800`, center `0x001F`); the low-29 alias `0x11000000`
+  fails. A full CH0 transfer takes `0xA5`/`0xA6` ticks (~5.0-5.1 ms)
+  standalone (0xA0-0xA6 ticks, ~4.9-5.1 ms) and 232-250 ticks
+  (~7.1-7.6 ms) during concurrent LCDC scanout. A 480x160 two-half
+  partial-window pipeline shows a visible changing-frame seam.
+- Direct LCDC one-shot trigger and completion `[HW]`: direct one-shot
+  operation requires setting `LDINTR` bit 10 (`FE`) and uses the
+  Dataplux sequence (`MLDDFR=3`, `LDRCR=0`, `MLDSA1R=fb`,
+  `MLDMLSR=stride`, `MLDSM1R &= 0xFEFF`, `LDCNT2R &= ~8`,
+  `LDINTR |= 0x400`, wait `MLDSM2R.OSTRG` bit 0 clear, write
+  `MLDSM2R=1`). `MLDSM2R.OSTRG` bit 0 self-clears at transfer start,
+  not frame end. The firmware LCDC interrupt handler clears `LDINTR`
+  bit 2 (`FS`), so polling that bit alone misses completion; clearing
+  `0x8C604DEC` before each trigger and waiting for `LDINTR & 4` or
+  `0x8C604DEC != 0` completes every frame. Firmware config submit
+  `0x8C03D260` with a full 480x320 window (`x=24,y=0`, 528-pixel
+  framebuffer stride) completes one-shot in `0x3C3` ticks; a full-frame
+  `x=0,y=0` 528x320 restore completes in `0x28A` ticks. Direct full
+  480x320 transfers take 477-485 ticks (~14.7 ms) in steady state, with
+  occasional completion latency reaching 697-958 ticks. CPU reads of
+  the LCD framebuffer at physical `0x0CA00030` fault; the P2 mapping
+  `0xACA00030` reads correctly.
+- Heap double buffer `[HW]`: `0x8C0B0CF0(0x4B000,0)` allocates a second
+  480x320 RGB565 framebuffer from the OS P2 heap: pointer `0xADD3B000`,
+  physical `0x0DD3B000`, P2 heap break `0xADD3AC00 -> 0xADD86000`,
+  limit `0xADE20000`; `0x8C0B0C48` frees it and the bump break remains
+  `0xADD86000`. CPU read/write, 2D-DMAC scaling (`DFMT=0x03C00003`,
+  stride 960 bytes, zero mismatches, `0xA7` ticks) and direct LCDC
+  display all succeed. Scaling into the centered LCD framebuffer
+  (`DFMT=0x04200003`, stride 1056 bytes) also matches (`0xA0` ticks).
+- Double-buffered 300-frame presentation `[HW]`: while LCDC transfers
+  the current buffer, 2D-DMAC CH0 scales the next 240x160 P3 frame into
+  the other buffer. The test image is four color bands with a 16-pixel
+  white bar moving one source pixel per frame; source columns are
+  updated by CPU. In the free-running 300-frame loop all frames complete,
+  DMAC finishes before the overlapping LCDC transfer in all 299
+  overlapped frames, intervals are 484-700 ticks, average is 485
+  ticks/frame (~14.8 ms, 67.5 fps), and total is `0x238AF` ticks.
+  Concurrent 2D-DMAC takes 232-250 ticks (max `0xFA`); concurrent LCDC
+  takes 482-697 ticks (min `0x1E2`, average about 483). CPU presentation
+  work totals `0x15A4` ticks over 300 frames, 18.5 ticks/frame (~0.56 ms,
+  3% at 60 fps): source step/cache flush `0x13A5`, panel window `0x198`,
+  DMAC setup `0x1F`, LCDC setup `0x48`. With fixed 546-tick TMU pacing
+  over 300 frames, all frames complete, total is `0x28158` ticks,
+  average 547 ticks/frame (~16.7 ms, 59.9 fps), intervals vary 483-959
+  ticks, 255 of 299 intervals are more than 2 ticks late, max lateness
+  is 413 ticks, and total lateness is `0xCF53` (53,075 ticks). Paced
+  LCDC completion averages 540 ticks versus 483 free-running. Readback
+  matches both buffers. Both loops show no flicker, freeze or reboot,
+  but moving content tears at both leading and trailing edges (columns
+  appear and disappear progressively): a direct LCDC one-shot starts
+  without panel VSYNC/tearing-effect alignment, and CPU-timer pacing plus
+  LCDC frame-end waiting does not align the start to panel scan.
+- VEU/BEU clock gates and function `[HW]`: the public SH7724 labels
+  (bit 2 VEU0, bit 24 IrDA) do not match hardware. With `MSTPCR2` at
+  baseline `0x57DFF78C`, clearing bit 2 (`-> 0x57DFF788`), bit 4 (already
+  0), bit 12 (`-> 0x57DFE78C`) or bit 15 (`-> 0x57DF778C`) leaves both
+  engines reading zero. Clearing bit 22 (`-> 0x579FF78C`) makes VEU
+  (`0xFE920000`) registers readable (`VESWR=0x40`); clearing bit 24
+  (`-> 0x56DFF78C`) makes BEU (`0xFE930000`) registers readable
+  (`B0=0x300`, `B14=0x01400210`, `B160=0x420`, `B24=3`); clearing both
+  (`-> 0x569FF78C`) exposes both. With bits 22 and 24 cleared, VEU
+  performs a pixel-exact 1:1 240x160 RGB565 P3-to-P3 copy in `0x1F`
+  ticks (quadrants `F800/07E0/001F/FFFF`) and BEU performs a 240x160
+  P3-to-P3 copy in `0x22` ticks (`EV=0x00010001`), both zero mismatches.
+  P3 addresses are passed directly (`0xD...`), not masked to 29 bits;
+  `MSTPCR2` returns to `0x57DFF78C` afterward.
 
-- LCDC completion and 2D-DMAC presentation timings `[HW]`: firmware
-  config submit `0x8C03D260` with a full 480x320 window (`x=24,y=0`,
-  528-pixel framebuffer stride) completed one-shot in `0x247`-`0x359`
-  ticks depending on path; a full-frame `x=0,y=0` 528x320 restore
-  completed in about `0x300` ticks. Direct writes to `MLDSM2R` without
-  the firmware config submit did not set the completion flag in any
-  test and timed out after 4000 ticks, so the firmware submit path is
-  required. A 20-frame full-frame 2D-DMAC CH0 pass consumed `0xCE4`
-  ticks total (about `0xA5` ticks per transfer); a two-half
-  partial-window pipeline averaged about `0x3FF` ticks per frame.
-  Clearing `MSTPCR2` bit 2 (`0x57DFF78C -> 0x57DFF788`) left VEU
-  registers `VESWR`/`VESSR`/`VTRCR`/`VESTR`/`VSTAR`/`VEVTR` reading `0`,
-  and starting VEU with or without a `VBSRR` reset produced no pixel
-  changes. For BEU, `MSTPCR2` bit 4 was already `0` at baseline while
-  `BDMWR`/`BSIFR1`/`BESTR`/`BSTAR` all read `0`. CPU reads of the LCD
-  framebuffer at physical `0x0CA00030` faulted; the P2 mapping
-  `0xACA00030` read correctly. The verified direct path is 2D-DMAC CH0
-  RGB565 240x160 -> 480x320 scaling into centered LCD physical
-  `0x0CA00030` followed by one full-frame firmware LCDC one-shot; the
-  two-half partial-window path has a visible seam.
-
-- The VEU/BEU code accesses `0xFE920000` and `0xFE930000` directly; these
-are image/video processing engines separate from the LCDC/UI path and the
+- The VEU and BEU blocks at `0xFE920000` and `0xFE930000` are
+image/video processing engines separate from the LCDC/UI path and the
 GPVG command stream. The public SH7724 manual gives their register maps
 (`VEU0`/`VEU1` at `0xFE920000`/`0xFE924000`, `BEU0`/`BEU1` at
 `0xFE930000`/`0xFE934000`, `VOU` at `0xFE960000`) `[DOC]`.

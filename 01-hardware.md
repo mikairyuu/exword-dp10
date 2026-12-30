@@ -122,7 +122,12 @@ bit10 to 2DDMAC, bit9 to SPU, bit6 to JPU, bit5 to VOU and bit2 to VEU0
 which are unassigned in that public SH7724 table. `MSTPCR2` bit31
 controls the R-GPVG module clock: with bit31 set the live GPU registers
 read zero, and clearing bit31 makes them readable (`[HW]`; see
-`11-rgpvg-protocol.md`).
+`11-rgpvg-protocol.md`). On DY800, `MSTPCR2` bit 22 gates VEU
+(`0xFE920000`) and bit 24 gates BEU (`0xFE930000`); clearing bits 2, 4,
+12, or 15 does not expose either engine (`[HW]`). Firmware accesses
+matching bits 22/24 are at `0x8C0AF9DE`/`0x8C0AF9EA` and
+`0x8C0AFBCC`/`0x8C0AFBD8` (`[STATIC]`). P3 pool addresses are passed
+directly (`0xD...`) to VEU/BEU and 2D-DMAC.
 
 #### Runtime module-stop and R-GPVG readback `[HW]`
 
@@ -205,44 +210,57 @@ RGB565 output in the following operations:
   framebuffer and a separately created destination surface were unchanged,
   confirming the context target is the embedded 448x224 surface rather
   than the LCD.
-- The context target descriptor was temporarily redirected to a 480x32
-  P3 slice at `0xD1000000`; selector 66 with scale(2,2) filled all
-  `0x3C00` pixels pixel-exactly (`MIS=0`) with target stride `-0x3C0`
-  and row base `0xD1007440`. A direct LCDC config submission
-  (`0x8C03D260`) with 480-pixel stride (`MLDMLSR=0x3C0`) and 480x32
-  dimensions completed one-shot (`0x8C604DEC=1`, `0x60` ticks), and a
-  subsequent 528x320 LCD-framebuffer config restored the normal
-  528x320 timing (`0x20E` ticks, about 16 ms). Redirecting the
-  selector-66 target to LCD framebuffer or add-in BSS aliases left all
-  tested pixels unchanged, so the verified writable image-draw target
-  remains P3.
+- The context target descriptor can be redirected to a 480x32 P3 slice
+  at `0xD1000000`; selector 66 with scale(2,2) fills all `0x3C00`
+  pixels pixel-exactly (`MIS=0`) with target stride `-0x3C0` and row
+  base `0xD1007440`. A direct LCDC config submission (`0x8C03D260`)
+  with 480-pixel stride (`MLDMLSR=0x3C0`) and 480x32 dimensions
+  completes one-shot (`0x8C604DEC=1`, `0x60` ticks); a 528x320
+  LCD-framebuffer config restores the normal 528x320 timing (`0x20E`
+  ticks, about 16 ms). Redirecting the selector-66 target to LCD
+  framebuffer or add-in BSS aliases leaves all tested pixels unchanged,
+  so the verified writable image-draw target is P3.
 - A 32-bit-store CPU 2x nearest-neighbour scaler from 240x160 to
-  480x320 centred on the LCD was pixel-exact at about 41.9 fps
-  (23.9 ms/frame); a full-screen `sys_refresh` took 31.1 ms and
-  returned `1`.
-- The SH7724 2D-DMAC was hardware-verified for RGB565 2x nearest
-  scaling: a 240x160 P3 source at `0xD1000000` scaled to 480x320 in the
-  centered LCD framebuffer with all 153,600 pixels exact (`MIS=0`) in
-  about 5.0 ms. A 60-frame alternating-source two-half pipeline
-  (scaling one 480x160 half while the other half is scanned out)
-  averaged 521 ticks (~15.90 ms/frame, ~62.9 fps); full 480x320 direct
-  LCDC took 475 ticks (~14.50 ms) and the halves took 249/253 ticks
-  (~7.60/7.72 ms). The two-half changing-frame refresh showed a moving
-  diagonal seam artifact; single full-frame presentation was clean.
+  480x320 centred on the LCD is pixel-exact at about 41.9 fps
+  (23.9 ms/frame); a full-screen `sys_refresh` takes 31.1 ms and
+  returns `1`.
+- The SH7724 2D-DMAC scales RGB565 240x160 to 480x320 pixel-exactly
+  (`MIS=0` over 153,600 pixels): a P3 source at `0xD1000000` scales
+  into centered LCD physical `0x0CA00030` in `0xA0`-`0xA6` ticks
+  (~4.9-5.1 ms) standalone and 232-250 ticks (~7.1-7.6 ms) during
+  concurrent LCDC scanout. A second 480x320 RGB565 framebuffer is
+  available from the OS P2 heap (`0x8C0B0CF0(0x4B000,0)` returns
+  `0xADD3B000`, physical `0x0DD3B000`; `0x8C0B0C48` frees it) and is
+  CPU-, 2D-DMAC- and direct-LCDC-accessible. Double-buffering this heap
+  framebuffer and the centered LCD framebuffer over 300 changing
+  frames sustains 60 fps: free-running average 485 ticks/frame
+  (~14.8 ms, 67.5 fps), 546-tick-paced average 547 ticks/frame
+  (~16.7 ms, 59.9 fps), with ~18.5 ticks/frame (~0.56 ms, 3% at
+  60 fps) CPU presentation work. Direct LCDC 480x320 transfer is
+  477-485 ticks (~14.7 ms) in steady state with occasional completion
+  latency to 697-958 ticks. Moving content tears at both edges because
+  a direct LCDC one-shot starts asynchronously to panel scan;
+  CPU-timer pacing and waiting for LCDC frame-end do not align to
+  panel scan. A two-half partial-window pipeline shows a visible seam.
+- VEU and BEU become accessible with `MSTPCR2` bit 22 and bit 24
+  cleared respectively. Both accept direct P3 addresses and perform
+  pixel-exact 240x160 RGB565 P3-to-P3 copies: VEU in `0x1F` ticks (31,
+  quadrants `F800/07E0/001F/FFFF`) and BEU in `0x22` ticks (34,
+  `EV=0x00010001`).
 
-Cleanup released and destroyed surfaces, left pool `USED=0`
-(`MAX=0x38400`) and object allocator current `0xF040`/peak `0xF1D0`,
-restored `MSTPCR2` `0x57DFF78C -> 0xD7DFF78C` with live GPU reads zero
-and post-restore state delta 0, and passed identity predicates. A
-480x320 RGB565 create was rejected because the largest idle free pool
-block is `0x4AB80` bytes (`< 0x4B000`). Hand-built physical-address
-descriptors for the LCD framebuffer and add-in DATA validated and
-completed the GPU path but did not produce matching CPU/GPU readback;
-selector-79 colour-matrix pixel output and the non-normal paint modes of
-`0x270FAA` remain pixel-unverified (normal-mode image draw, 2x scaling,
-P3 target redirect and direct LCDC 480-stride scanout are verified
-above). Detailed timings, credit costs and negative findings are in
-[`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
+Surface teardown releases and destroys surfaces, leaving pool `USED=0`
+(`MAX=0x38400`) and object allocator current `0xF040`/peak `0xF1D0`;
+`MSTPCR2` restores `0x57DFF78C -> 0xD7DFF78C` with live GPU reads zero
+and post-restore state delta 0, and identity predicates hold. A
+480x320 RGB565 R-GPVG target create is rejected because the largest
+idle free P3 pool block is `0x4AB80` bytes (`< 0x4B000`). Hand-built
+physical-address descriptors for the LCD framebuffer and add-in DATA
+validate and complete the GPU path but do not produce matching CPU/GPU
+readback; selector-79 colour-matrix pixel output and the non-normal
+paint modes of `0x270FAA` remain pixel-unverified (normal-mode image
+draw, 2x scaling, P3 target redirect and direct LCDC 480-stride scanout
+are verified above). Detailed timings, credit costs and negative findings
+are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 
 ## Display `[HW][STATIC]`
 
