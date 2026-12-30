@@ -773,8 +773,14 @@ No DBSC register is touched in this path.
 No syscall or gateway-table entry references these routines. They
 read or write private VBR, INTC, cache, stack, MMC and board state.
 The non-stock FRQCR value `0x0F101203` is written in the main resume
-path `0x8C04C41A` and in RSRAM `0xFD8007B2`; its effective clock
-ratio and memory-retention behavior have not been measured.
+path `0x8C04C41A` and in RSRAM `0xFD8007B2`. At runtime with interrupts
+masked and BFC/P1FC/PLL/BSC unchanged, writing `0x0F101203` read back
+exact, cleared `LSTATUS.FRQF`, and set `IFC=1` (`Iphi` 98.304 MHz) and
+`SFC=1` (`Sphi` 98.304 MHz from 49.152 MHz). A first short retention
+check (16 KiB preloaded uncached read, 4 KiB uncached write/read)
+completed with zero mismatches, stock `0x0F202203` was restored, and a
+full 256 KiB memory/DMAC/store-queue test completed with zero mismatches
+and zero integrity errors.
 
 ### SuperHyway arbitration `[DOC][STATIC]`
 
@@ -826,6 +832,41 @@ default, `00` normal, `11` prohibited). No DY800 firmware write to
   - Cached and uncached aliases of the same data were coherent after
     explicit `OCBWB`/`SYNCO`; without flush a copy-back store remained
     invisible through the P2 alias.
+
+### Measured IFC/SFC memory-path scaling `[HW]`
+
+Three profiles with unchanged PLL/BFC/P1FC/BSC/timings: stock
+`0x0F202203` (`IFC=2,SFC=2`), `0x0F102203` (`IFC=1,SFC=2`) and
+`0x0F101203` (`IFC=1,SFC=1`). All values are TMU5 ticks at 32768 Hz;
+all data checks and copy/SQ/DMAC mismatch counts were zero, and RTC
+seconds measured `0x8000` ticks at every profile.
+
+| Workload (256 KiB unless noted) | Stock | IFC=1, SFC=2 | IFC=1, SFC=1 |
+|---|---:|---:|---:|
+| CPU loop, 1,000,000 iterations | `0x0A94` | `0x054B` | `0x054B` |
+| Cached sequential read | `0x142` | `0x107` | `0x0F2` |
+| Uncached sequential read | `0x4A5` | `0x450` | `0x38D` |
+| Cached sequential write | `0x13E` | `0x13E` | `0x13E` |
+| Uncached sequential write | `0x13E` | `0x13E` | `0x13E` |
+| Cached copy | `0x227` | `0x212` | `0x203` |
+| Uncached copy | `0x5C0` | `0x57D` | `0x4B4` |
+| Random uncached loads (4,096) | `0x74` | `0x58` | `0x4D` |
+| First-touch line misses (8,192) | `0x119` | `0x0F1` | `0x0DC` |
+| Cache hits (4,096, 16 KiB set) | `0x1F` | `0x0F` | `0x0F` |
+| SH-DMAC burst longword | `0x588` | `0x588` | `0x49D` |
+| SH-DMAC cycle-steal longword | `0x587` | `0x588` | `0x4A4` |
+| SH-DMAC burst 8-byte | `0x415` | `0x415` | `0x3A3` |
+| SH-DMAC burst 32-byte | `0x18E` | `0x18D` | `0x15A` |
+| Store-queue `PREF` copy | `0x1F1` | `0x19E` | `0x187` |
+
+- `IFC=2 -> 1` doubles the CPU loop (`0x0A94 -> 0x054B`); changing
+  `SFC=2 -> 1` at `IFC=1` leaves the CPU loop unchanged.
+- At `IFC=1`, changing `SFC=2 -> 1` reduces cached/uncached read and copy
+  ticks, random/miss latency, all four SH-DMAC modes (12-20%), and the
+  store-queue copy (6%); sequential writes remain at `0x13E`.
+- Integrity pattern over 384 KiB and short gate checks remained error-free;
+  final `FRQCR` returned to `0x0F202203`, BSC/DMAC difference counts were
+  zero, and `MSTPCR2` returned to `0xD7DFF78C`.
 
 ## Allocators and static tables `[STATIC]`
 

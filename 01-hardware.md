@@ -80,13 +80,21 @@ Verified CPG (`0xA4150000`) register values:
   though the Rev.2.00 manual lists it as `/3`. Revision 1.00 of the
   hardware manual misprinted the `SFC` table using `0000: ×1/4` and
   omitted `IFC: 0010: ×1/4`.
-- Decoding stock FRQCR `0x0F202203` with this table gives `STC=0x0F`
-  (PLL multiplier x32), `IFC=2` (`/4`), `SFC=2` (`/4`), `BFC=2` (`/4`)
-  and `P1FC=3` (`/6`): PLL 196.608 MHz, Iphi/Sphi/Bphi 49.152 MHz,
-  Pphi 32.768 MHz. This matches the measured core clock and the
-  32768 Hz-class timer input. The FLL fields (`SELXM=01`, `FLF=0x2EE`
-  in FLLFRQ `0x42EE`) are not decoded by the public SH7724 tables and
-  are not decoded here.
+- DY800 clock calculations `[DOC][HW]`: `FLLFRQ=0x000042EE` has
+  `FLF=0x2EE` (750) and `SELXM=1` (halved to 375), giving a 12.288 MHz
+  FLL output (`32768 * 375`). `STC=0x0F` uses the SH7724 multiplier
+  `(STC + 1) * 2 = 32`, giving a 393.216 MHz PLL output. Measured IFC
+  scaling from IFC `2 -> 1 -> 0` is 2x and 4x, and stock core frequency
+  is 49.152 MHz, which matches the SH7305 power-of-two divider model
+  (`2^(field+1)`) rather than the SH7724 `/4,/3,/2` table:
+  - stock `0x0F202203` (`IFC/SFC/BFC=2` = `/8`): Iphi/Sphi/Bphi
+    49.152 MHz;
+  - `0x0F102203` (`IFC=1` = `/4`, `SFC=2` = `/8`): Iphi 98.304 MHz,
+    Sphi/Bphi 49.152 MHz;
+  - `0x0F101203` (`IFC=1` = `/4`, `SFC=1` = `/4`): Iphi/Sphi
+    98.304 MHz, Bphi 49.152 MHz.
+  `P1FC=3`, PLL, BFC and voltage are unchanged by the IFC/SFC tests; timer
+  channel 5 remains 32768 ticks per RTC second at all three profiles.
 - Firmware writes the FRQCR value **`0x0F101203`**
   (`IFC=1`, `SFC=1`, `BFC=2`, `P1FC=3`) (`[STATIC]`):
   - the main path `0x8C04C41A` writes it at
@@ -103,8 +111,8 @@ Verified CPG (`0xA4150000`) register values:
   `0x8C000F2C` write `A4150044=0x80000000`, manipulate `PLLCR.PLLE`,
   write `A4150028=0x07000000` then `0x87000000` and poll bit 31 clear,
   and write `FCLKACR=0x157` and `SPUCLKCR=0x183`.
-- Timer channel 5 uses a nominal **32768 Hz** input (32.768 MHz peripheral
-  clock divided by 1000); measured 32762 ticks per RTC second.
+- Timer channel 5 uses a nominal **32768 Hz** input; measured 32762-32768
+  ticks per RTC second across runs.
 - Measured instruction throughput at 49.152 MHz:
   - integer `add #1`: ~1 cycle/op;
   - `fadd`: 3.05 cycles/op (SH7734 FADD latency 3);
@@ -136,9 +144,12 @@ Verified CPG (`0xA4150000`) register values:
   the documented 500 MHz maximum. No PLL/STC, bus, peripheral or voltage
   setting was changed; `FRQCR` was restored to `0x0F202203` and
   `MSTPCR2` returned to `0xD7DFF78C`.
-- Measured divider profiles exercised only `SFC=2`. Firmware writes
-  `SFC=1` in `0x0F101203`; no firmware access or hardware measurement
-  of `SFC=0` was found.
+- The firmware-used `0x0F101203` profile (`IFC=1`, `SFC=1`) was accepted
+  at runtime, read back exactly, and cleared `LSTATUS` immediately; the
+  first transition was followed by a memory-integrity check and immediate
+  stock restore. `PLLCR`, `FLLFRQ`, `FCLKACR`, `FRQCRB`, `SPUCLKCR`, BSC
+  and DMAC state were unchanged, and stock `0x0F202203` was restored after
+  each profile. No `SFC=0` access or measurement exists.
 
 ### Module-stop register access map `[STATIC]`
 

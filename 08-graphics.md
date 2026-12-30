@@ -703,6 +703,33 @@ LCDC driver, OS 2D UI layer and Renesas R-GPVG OpenVG/EGL/RGL libraries.
   39 ticks, concurrent total 63 ticks; source and both destination CRCs
   matched (`0x5A4FE93C`).
 
+### IFC/SFC scaling of VEU, BEU and 2D-DMAC `[HW]`
+
+Three FRQCR profiles with unchanged PLL/BFC/P1FC/BSC/timings: stock
+`0x0F202203` (`IFC=2,SFC=2`), `0x0F102203` (`IFC=1,SFC=2`) and
+`0x0F101203` (`IFC=1,SFC=1`). Accelerator module clocks were enabled only
+after the profile was applied and gated again before stock restore; all
+completion was polled with interrupts masked. All outputs were verified
+with zero mismatches.
+
+| Workload (ticks) | Stock | IFC=1, SFC=2 | IFC=1, SFC=1 |
+|---|---:|---:|---:|
+| BEU 240x160 1:1 copy | `0x22` (34) | `0x22` (34) | `0x1A` (26) |
+| VEU 240x160 -> 480x320 2x | `0x94` (148) | `0x96` (150) | `0x99` (153) |
+| 2D-DMAC 240x160 -> 480x320 2x | `0xA0` (160) | `0xA2` (162) | `0x9B` (155) |
+| CPU work solo | `0x59` (89) | `0x2C` (44) | `0x2C` (44) |
+| CPU + VEU (CPU / accelerator) | `0x59` / `0x8B` | `0x2C` / `0x91` | `0x2C` / `0x93` |
+| CPU + 2D-DMAC (CPU / accelerator) | `0x58` / `0x98` | `0x2D` / `0x9E` | `0x2C` / `0x96` |
+
+- BEU copy time decreases from 34 to 26 ticks (about 1.31x faster) when
+  `SFC` changes from 2 to 1 at `IFC=1`; `IFC=1,SFC=2` is unchanged from
+  stock.
+- VEU 2x scaling (`148 -> 150 -> 153`) and 2D-DMAC 2x scaling
+  (`160 -> 162 -> 155`) show no SFC gain beyond about 3% variation.
+- Concurrent CPU work remains at the solo `0x2C` tick time at `IFC=1`;
+  accelerator completion ticks with CPU overlap are within a few ticks of
+  the standalone values. R-GPVG was not measured under these profiles.
+
 ### BEU alpha sweep, three-layer mixing, ROP2 and OSD CLUT `[HW]`
 
 - 64x64 red child (`0xF800`) over green parent (`0x07E0`) layer-alpha sweep
