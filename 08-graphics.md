@@ -468,6 +468,27 @@ Main function-table entries (index/offset from `0x8C178FC8`):
   checkerboard showed a moving diagonal line/seam artifact during
   two-half refresh; single full-frame display was clean.
 
+- LCDC completion and 2D-DMAC presentation timings `[HW]`: firmware
+  config submit `0x8C03D260` with a full 480x320 window (`x=24,y=0`,
+  528-pixel framebuffer stride) completed one-shot in `0x247`-`0x359`
+  ticks depending on path; a full-frame `x=0,y=0` 528x320 restore
+  completed in about `0x300` ticks. Direct writes to `MLDSM2R` without
+  the firmware config submit did not set the completion flag in any
+  test and timed out after 4000 ticks, so the firmware submit path is
+  required. A 20-frame full-frame 2D-DMAC CH0 pass consumed `0xCE4`
+  ticks total (about `0xA5` ticks per transfer); a two-half
+  partial-window pipeline averaged about `0x3FF` ticks per frame.
+  Clearing `MSTPCR2` bit 2 (`0x57DFF78C -> 0x57DFF788`) left VEU
+  registers `VESWR`/`VESSR`/`VTRCR`/`VESTR`/`VSTAR`/`VEVTR` reading `0`,
+  and starting VEU with or without a `VBSRR` reset produced no pixel
+  changes. For BEU, `MSTPCR2` bit 4 was already `0` at baseline while
+  `BDMWR`/`BSIFR1`/`BESTR`/`BSTAR` all read `0`. CPU reads of the LCD
+  framebuffer at physical `0x0CA00030` faulted; the P2 mapping
+  `0xACA00030` read correctly. The verified direct path is 2D-DMAC CH0
+  RGB565 240x160 -> 480x320 scaling into centered LCD physical
+  `0x0CA00030` followed by one full-frame firmware LCDC one-shot; the
+  two-half partial-window path has a visible seam.
+
 - The VEU/BEU code accesses `0xFE920000` and `0xFE930000` directly; these
 are image/video processing engines separate from the LCDC/UI path and the
 GPVG command stream. The public SH7724 manual gives their register maps
