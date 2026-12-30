@@ -23,6 +23,17 @@ Public file syscalls:
   a directory.
 - `sys_open` takes `accmode=1` for read and `accmode=2` for write.
 - The OS recognises `.bin` files in the `drv0` root as update packages.
+- **File syscall timing `[HW]`**: on XD-G4800 a temporary 256 KiB file on
+  `drv0` was written with 4 KiB appends (`0x1563` timer ticks, ~0.17 s) and
+  then read with `sys_seek`/`sys_read`:
+  - sequential 4 KiB reads (64): total `0x1B01` ticks, average `0x6C`
+    (~3.3 ms per 4 KiB);
+  - random 4 KiB reads (32 seek+read pairs): total `0x8A3`, average `0x45`
+    (~2.1 ms), min `0x3E`, max `0x47`;
+  - random 512-byte reads (32 pairs): total `0x213`, average `0x10`
+    (~0.49 ms), min `0x10`, max `0x16`.
+  All payload byte checks passed and the temporary file was deleted. The
+  timer input is 32768 Hz nominal (~30.5 us/tick).
 
 ### Object table and backend indirection `[STATIC]`
 

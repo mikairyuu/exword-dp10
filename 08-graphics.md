@@ -342,6 +342,64 @@ Main function-table entries (index/offset from `0x8C178FC8`):
   to trigger one frame, matching the public SH7724 one-shot procedure
   `[DOC]`.
 
+### Backlight/brightness and dim-state control `[STATIC]`
+
+- Saved brightness level byte `0x8C000064` (valid levels `1..5`), mode
+  flag `0x8C000070` (word, cleared by `0x8C006C4C`), dim-state byte
+  `0x8C61A4F8`, and the 6-entry two-byte parameter table at
+  `0x8C177EA0..0x8C177EAB` form the backlight control state.
+- Brightness table bytes (`0x8C177EA0 + level*2`, `+1`):
+  - index 0: `05 05`
+  - level 1: `17 00`, level 2: `67 00`, level 3: `B0 00`
+  - level 4: `74 02`, level 5: `AE 02`
+- `0x8C020E58(value)` sends a panel command byte and `0x8C020E78(value)`
+  sends a data byte. Both call `0x8C03F81A(0, 0/2, ...)`, which tail-calls
+  `0x8C03DA3E`, and flush through `0x8C03DB3E(0)` after the byte, using the
+  `0xFE940800` LDDWD FIFO path above.
+- `0x8C0211C4(level)` accepts `1..5`:
+  - If `*0x8C61A4F8 == 1` and `(0x8C070C9C() & 0x800) != 0`, it calls
+    `0x8C021690(1, level)` and returns without writing `0x8C000064` or
+    updating `PUDR`.
+  - Otherwise it sends command `0xB9` followed by data bytes `0x00`,
+    `0x8C177EA0[level*2]`, mode byte (`0xFF` when `*0x8C000070 == 0`,
+    `0x0F` otherwise), and `0x08`; updates `PFC Port U data` (`0xA4050162`)
+    bit1 from `0x8C177EA1[level*2]`; and stores `level` at `0x8C000064`.
+- `0x8C021132(raw)` sends the same `0xB9` sequence with `raw` in place of
+  the table byte, and `0x8C0211A8(bit)` clears/sets only `PUDR` bit1.
+  Fade paths step through raw bytes with these helpers and a
+  `0x8C01BDC0(5)` wait per step:
+  - `0x8C021690(1, level)` steps from the level-1 brightness byte (`0x17`)
+    up to `0x8C177EA0[level*2]` and updates `PUDR` bit1 from saved
+    `0x8C000064`;
+  - `0x8C0217B2(saved_level, 1)` steps down from the saved level's byte
+    toward the level-1 byte.
+- `0x8C0212C4` dims the display: with `(0x8C070C9C() & 0x800) != 0` it calls
+  `0x8C0217B2(saved_level, 1)`, otherwise it sends the level-1 brightness
+  byte directly; both paths set `0x8C61A4F8 = 1`. `0x8C021370` reads saved `0x8C000064`,
+  calls `0x8C0211C4(saved_level)`, and clears `0x8C61A4F8 = 0`.
+- `0x8C021844(mode)` (gateway index 116, wrapper `0x8C57E914`) acts only if
+  `mode != *0x8C000070`: it sends command `0xB9` with data bytes `0x00`,
+  current table brightness, `0xFF` for mode 0 or `0x0F` for mode 1, and
+  `0x08`, then stores `*0x8C000070 = mode`. Gateway index 88
+  (`0x8C57E8CC`) is the `0x8C0211C4` brightness setter.
+- `0x8C0215C2` returns 1 when either `PUDR` bit0 (`0xA4050162`) or
+  `LDCNT2R` bit0 (`0xFE940474`) is set.
+- `0x8C070C9C` board/capability helper bases its result on
+  `*0xFD803A14`: `0x0D86` when the word is 0, `0x0587` when 1, otherwise
+  `0x0586`. Bit `0x800` (used by the dim/fade branch above) is present in
+  the `0x0D86` base; further masks depend on `0x8C609204` and checks around
+  `0x8C070C80`/`0x8C0A92A8`.
+- Dim-timeout state: `0x8C61A79C` holds the timeout value (set to `0x3C` by
+  `0x8C02D902`; `0x8C02D8D4` clamps to `0x3C..0x168`), copied to counter
+  `0x8C61A798` by `0x8C02D8CA`; `0x8C61A871` gates the timer. Wake/restore
+  paths `0x8C02D916` and `0x8C02DA38` call `0x8C021370`. Timeout handler
+  `0x8C02DAD8` decrements `0x8C61A798` when `0x8C61A871 == 0`; when it drops
+  below zero with `0x8C61A4E4 == 0` and the `0x8C61A873`/`0x8C61A87C`
+  flags clear, it calls `0x8C01BDF0` and, if that returns 0, calls
+  `0x8C0212C4` (dim) before querying `0x8C06D40A`/`0x8C06D42C`/`0x8C06DA5C`.
+- The USB OS-update wait screen `0x8C024A5C` calls `0x8C0212C4` on its
+  waiting path and the `0x8C02DA38` restore path at exit.
+
 ### LCDC interrupt handler and partial/async flow `[STATIC]`
 
 - ISR `0x8C03DDA0` is registered for table event `0x480` and reads

@@ -41,6 +41,17 @@ Observed flag bits and conditions:
   changing the other playback path.
 - bit 27 (`0x08000000`): set by `0x8C069C00` before programming SPU2 registers.
 - bit 31 (`0x80000000`): busy/wait flag polled by context start/stop routines.
+- **Stop/cleanup caveat `[STATIC][HW]`**: `0x8C0694C8` masks each context word
+  with `0xFFDFFFFF` (clearing bit 21) and then stops clocks only when both
+  words have no bits in `0x0FF00000`. Ring/DSP helpers can leave bits 20, 26
+  and 27 set when playback is stopped at an arbitrary phase, so calling
+  `0x8C0694C8` alone leaves contexts non-idle and FSI/SPU clocks enabled.
+  Restoring a clean parked state requires clearing the context words back to
+  bit 0 (or running board audio init `0x8C0690D8`) and then stopping contexts,
+  resetting FSI and parking clocks (`0x8C0694C8`, `0x8C069002`, `0x8C06920C(0)`,
+  `0x8C069170`). Observed pristine idle values are context words `1/1`,
+  `MSTPCR2=0xD7DFF78C`, `FCLKACR=0x157`, `SPUCLKCR=0x183`, FSI format/clock
+  registers zero.
 
 Context setup and control:
 
@@ -504,6 +515,20 @@ do {
   flag/callback state and calls `0x8C01A8E4`, which performs refill,
   submission and status handling. Without this loop or equivalent polling,
   non-blocking streaming will stall/underrun.
+- Audio/PFC preparation is asymmetric for the non-blocking path:
+  `0x8C0171C0` calls `0x8C035D08` before its blocking/non-blocking branch.
+  `0x8C035D08` (when `(0x8C070C9C() & 2) == 0`) modifies PFC/INTC state
+  (`PFCR 0xA405010A`, `PSELD 0xA4050154`, `PBCR 0xA4050102`,
+  `PSELA 0xA405014E`, `0xA4050000/0002/0012/0020/0021`, `IPRA 0xA4080000`,
+  `IMCR10 0xA40800E8`, and bit7 of `0x8C61A874`). The blocking path calls
+  the paired undo `0x8C035E04` during completion; the non-blocking path can
+  return before it, so external callers must run `0x8C035E04` themselves
+  when restoring the audio pin/INTC state (`0x8C035E04` also writes `0x20`
+  to `IMR10 0xA40800A8`).
+- Cleanup in `0x8C0171C0` has a display-timer side effect `[STATIC]`: when
+  `0x8C61A873` is nonzero it calls `0x8C02D902` (resets the display dim
+  timeout counter/flag; see graphics notes) and clears `0x8C61A4F8`; if the
+  stacked fifth argument is zero it also clears `0x8C61A873`.
 
 #### File I/O and PCM interaction `[STATIC]`
 
@@ -649,7 +674,12 @@ do {
   context/clock/interrupt state modified unless teardown is still run.
 - **Non-blocking paths.** `0x8C017D88` is the same
   `0x8C0171C0` trampoline with blocking arg `1`; it returns after initial
-  queueing and requires periodic refill/status calls. The mode-2 wrapper
+  queueing and requires periodic refill/status calls. Its third argument
+  (`r6`) must be a valid writable pointer: the non-blocking path at
+  `0x8C017A4E` stores the status sum through `r6`; passing zero causes a
+  null-pointer/TLB fault after hardware setup has already enabled audio
+  clocks and contexts. The fourth argument (`r7`) is the separate status
+  output pointer and may also be null checked by blocking/error paths only. The mode-2 wrapper
   `0x8C00585C` (gateway entry `FD800348[24]`) checks status bit 2 and engine
   mode 2, sets `0x8C61A7F0`/related descriptor state, calls
   `0x8C01B246`, and enters `0x8C017D88`; `FD800348[25]` (`0x8C005980`) and
@@ -676,6 +706,41 @@ do {
   restored context flags to their idle value. The status output word
   remained `0xFFFFFFFF`, so this path's caller-visible status behavior needs
   clarification; it does not change the audible/consumption result.
+
+### Async mode-0 staging and concurrency observations `[HW]`
+
+- **Direct async startup.** `0x8C0048C6(0,0,0,0)` -> `0x8C016A4A(rate)` ->
+  `0x8C0168E8("")` -> preload `M+0x00=0`, `M+0x04=buffer_bytes`,
+  `M+0x20=P0 buffer` -> `0x8C017D88(0,0,&word3,&status4)` returns 0 with
+  slot state `0x2,0x1`, ring count 2, and initial 0x800 bytes consumed from
+  `M+0x04`; `0x8C01A58C()` is the periodic refill/submit pump. Replenishing
+  `M+0x00/M+0x04` before exhausting an 8 KiB repeating source keeps the source
+  read-only and stable; checksum was unchanged across all rate and
+  concurrent runs.
+- **Rate sweep.** All six rate codes 2..7 started with `RC=0` and streamed
+  with no short/partial slot copies (`SHORT=0`) and no observed both-slots-free
+  ring state. Over 0x1000 timer ticks (~0.125 s) the queued byte deltas were:
+  16 kHz `0x2800` B, 22.05 kHz `0x2800` B, 24 kHz `0x3000` B, 32 kHz `0x3800` B,
+  44.1 kHz `0x4000` B and 48 kHz `0x4000` B. Max interval between successful
+  0x800-byte queues approached the two-slot ring capacity (`~0x831` ticks at
+  16 kHz down to `~0x2BB` at 48 kHz). DSP status words read `0x01008900`
+  (DSP0) and `0x08108200` (DSP1) during active streaming.
+- **Throughput limitation.** The queue deltas over short windows include
+  ring fill effects, but the staged queue rate plateaus near `0x20000` bytes/s
+  at 44.1/48 kHz rather than the nominal stereo byte rates, and under
+  concurrent display/DMAC workload a 48 kHz stream averaged about
+  `0x18000` bytes over 0.977 s (~101 kB/s). Full-rate 48 kHz stereo output
+  was therefore not confirmed by queue counting alone; the 2 x 0x800-byte
+  ring (~21 ms at 48 kHz) and host/ISR timing remain the limiting factors to
+  validate with capture.
+- **Concurrent display/DMAC/CPU/audio.** With continuous LCDC side-A/B
+  flipping, 2D-DMAC scaling and a CPU workload active over 60 frames, audio
+  remained active for all 60 frames (`RC=0`, queued `0x18000` bytes, no
+  both-slots-free observation, max queue gap `0x2C1` ticks). Display frames
+  completed 60/60 with zero framebuffer mismatches; CPU work + presentation
+  was `0x1349` ticks, DMAC hardware total `0x4D5F` ticks, and final state
+  restoration returned audio to idle (`C0=C1=1`, parked clocks) and LCDC/DMAC
+  to firmware state.
 
 ## Audio call graph `[STATIC]`
 

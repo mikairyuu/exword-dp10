@@ -385,11 +385,13 @@ Read-only page survey on XD-G4800 (4 KiB pages, no writes) measured:
   `0x8DA00000..0x8DB9AFFF` read as all-zero pages.
 - Stack nonzero pages were confined to four pages near the top
   (`0x8D1F9000..0x8D1FF000`).
-- `0x8D360000..0x8D75FFFF` had 79 nonzero pages
+- `0x8D360000..0x8D75FFFF` had 73-79 nonzero pages across surveys
   (`0x8D40E000..0x8D5A0000`).
 - `0x8DB9B000..0x8DE1FFFF` had 12 nonzero pages near `0x8DD20000`;
   `0x8DE20000..0x8DE2FFFF` was nonzero.
-- `0x8E500000..0x8FF7FFFF` was nonzero on all 6784 pages.
+- `0x8E500000..0x8FF7FFFF` was nonzero on 6607-6784 of 6784 pages
+  across surveys (first nonzero `0x8E500000`, last nonzero `0x8FF7F000`);
+  the zero pages remain unowned and are not evidence of free memory.
 
 Zero pages do not establish ownership, no allocator or ownership flag was
 found for the unreferenced ranges, and no public syscall exposes general
@@ -495,10 +497,27 @@ factory-test-only and destructive.
   - A large `0x4B000` request returned `0xADD3B000` (physical
     `0x0DD3B000`) and read/write passed; freeing left the break at
     `0xADD8A000`.
-  - Executable-code use: calling generated SH-4A code through the P1
-    alias of a heap block or through a P3 pool allocation faulted and
-    terminated the add-in; generated code requires an established
-    executable mapping rather than these data allocations.
+  - Executable-code use `[HW]`: generated big-endian SH-4A code executed
+    directly from an OS P2 heap block (for example a `0x40000`-byte block at
+    P2 `0xADDD3400`, P1 alias `0x8DDD3400`). Register-argument add, PC-relative
+    literal load, load+add, buffer-end and cache-line-crossing functions all
+    passed; 4096 patch + sync + call iterations with
+    `OCBWB+SYNCO+ICBI` took 579 timer ticks (~4.3 us/iteration) with zero
+    mismatches. P2 execution also observed immediate updates with no flush,
+    `SYNCO` only, `ICBI` only, and `SYNCO+ICBI`, consistent with non-cached
+    P2 instruction fetch; the architectural SMC sequences remain required.
+    P1-alias execution (`0x8DDD3400`) also works with the full
+    `OCBWB+SYNCO+ICBI` sequence for writes made through either P2 or P1;
+    an earlier P1-alias fault occurred without the `SYNCO` barrier.
+    P3 pool code execution is not viable under the current non-executable
+    EPR mapping (`PTR=0x3670`, EPR `0x36`).
+  - Runtime heap capacity state `[HW]`: after reuse/large sweeps with limit
+    `0xADE20000`, live state read break `0xADE13400`, remaining bump `0xCC00`,
+    free head `0xADD20400`, 10 free blocks, total free `0xD9280` and largest
+    free block `0xD8800`. A `0x100000` request failed; one-at-a-time
+    alloc/free requests `0x98000`, `0x96000`, `0x95C00`, `0x94000`,
+    `0x90000`, `0x80000` and `0x40000` all succeeded and passed first/last
+    byte read/write; `0x98000` was the largest observed contiguous allocation.
 
 ### R-GPVG work/surface pool `[STATIC][HW]`
 
