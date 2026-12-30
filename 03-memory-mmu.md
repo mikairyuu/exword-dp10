@@ -22,10 +22,11 @@
 
 ### Physical layout and observed aliases `[STATIC]`
 
-- The 16 MiB dump covers P1 `0x8C000000..0x8CFFFFFF`. Under the boot PMB
-  assumption this is physical `0x0C000000..0x0CFFFFFF` within 64 MiB Area-3
-  SDRAM `0x0C000000..0x0FFFFFFF`; the P0 `0x60000000` window calculation
-  maps onto the top of that area (`0x0E070000..0x0FFFFFFF`, see below).
+- Live PMB entry 0 maps P1 `0x80000000..0x9FFFFFFF` to physical
+  `0x00000000..0x1FFFFFFF`; the 16 MiB dump at P1 `0x8C000000..0x8CFFFFFF`
+  is physical `0x0C000000..0x0CFFFFFF` within 64 MiB Area-3 SDRAM
+  `0x0C000000..0x0FFFFFFF`. The P0 `0x60000000` window calculation maps
+  onto the top of that area (`0x0E070000..0x0FFFFFFF`, see below).
 - P2 `0xACA00000` aliases P1/physical `0x8CA00000`. The dump therefore
   contains the `0x52800`-byte framebuffer at `0x8CA00000..0x8CA527FF`; the
   framebuffer is not a separate RAM block. Firmware constructs such P2
@@ -34,8 +35,6 @@
 - Under the same alias model the factory SDRAM test window at P2
   `0xAD400000..0xADE00000` corresponds to P1 `0x8D400000..0x8DE00000` /
   physical `0x0D400000..0x0DE00000`.
-- Live PMB array contents were not read; the exact P1/P2-to-physical
-  correspondence and physical extent depend on boot/reset PMB state.
 
 ### SH-4A MMU/PMB registers `[DOC]`
 
@@ -130,9 +129,36 @@ Using the values present in the image:
 - otherwise returns `0xFFFFFFFF`
 
 With those values, the helper maps `0x60000000..0x61F8FFFF` to physical
-`0x0E070000..0x0FFFFFFF` (`0x01F90000` bytes). This is a firmware translation
-calculation; the actual TLB/PMB state is not independently established by the
-16 MiB image.
+`0x0E070000..0x0FFFFFFF` (`0x01F90000` bytes); the live P2 PMB entry maps
+that P2 range at `0xAE070000..0xAFFFFFFF` to the same physical address.
+The live page table and backing-store contents are described below.
+
+### Dictionary pager window and backing store `[STATIC][HW]`
+
+- Window mapping `[STATIC][HW]`: `0x60000000..0x61F8FFFF` covers
+  `0x1F90000` bytes = 505 pages of 64 KiB. Backing pages are contiguous at
+  P2 `0xAE070000..0xAFFFFFFF` (P1 alias `0x8E070000..0x8FFFFFFF`, physical
+  `0x0E070000..0x0FFFFFFF`); page `i` occupies
+  `0xAE070000 + i * 0x10000`.
+- Page table `[STATIC][HW]`: 1024 dwords at `0x8C61F720`. Live entries are
+  P2 backing addresses. Of 1024 entries, 0x140 are non-zero and all 0x140
+  match `0xAE070000 + i * 0x10000` for their index; there are no entries
+  beyond the 505-page window; first resident index is 1 and last is 0x1F8.
+  The remaining 185 entries in the window are zero.
+- Backing contents `[HW]`: the 320 resident 64 KiB pages contain data; the
+  185 non-resident pages are all zero across their full 64 KiB. Counting the
+  first 4 KiB of each page gives 0x140 non-zero pages; counting only the
+  first word gives 0x12E non-zero pages.
+- On-demand reload `[HW]`: clearing a table entry and calling the fill path
+  `0x8C09E73E` loads the page through the PVOS/DICS backing files and writes
+  the P2 backing address back to the table. A forced fill of non-resident
+  page 0 reads non-zero PVOS page data into `0xAE070000` and sets table
+  entry 0 to `0xAE070000`; restoring the zero page and clearing entry 0
+  returns the original non-resident state. Forced fills of resident page
+  250 (`0x60FA0000`, backing `0xAF010000`) and page 0x1F8 (`0x61F80000`,
+  backing `0xAFFF0000`) reproduce the original 64 KiB page hash exactly.
+  A full reload of all 320 resident pages after clearing the backing slab
+  reproduces all 320 page hashes and restores the original table.
 
 ### PMB loader `[STATIC]`
 
@@ -176,10 +202,18 @@ calculation; the actual TLB/PMB state is not independently established by the
   have V=0. This is a reset-default description, not a measurement of the
   live DY800 PMB.
 - SH-4A PMB memory-mapped access requires privileged P1/P2 execution on a
-  page whose PMB `C` bit is 0. The image does not establish any page with
-  `PMB.C=0`; the P2 alias (`0xACxxxxxx` for image addresses `0x8Cxxxxxx`)
-  mapping is not measured. The live PMB address/data-array contents are
-  therefore not recorded here.
+  page whose PMB `C` bit is 0. Live PMB entry 1 maps P2 with `C=0`, so P2
+  code can read the PMB arrays.
+- Live PMB contents `[HW]`: address/data pairs are entry 0
+  `0x80000300 / 0x000001BF` and entry 1 `0xA0000300 / 0x000001B6`;
+  entries 2..15 have `V=0` (their remaining VPN/PPN bits are uninitialized
+  and vary). Entry 0 therefore maps P1 `0x80000000` to physical 0 with
+  512 MiB size, `C=1`, `WT=1`; entry 1 maps P2 `0xA0000000` to physical 0
+  with 512 MiB size, `C=0`, `WT=0`.
+- P2 instruction visibility `[HW]`: generated P2 code returned `0x5A` and
+  then `0x5B` after rewriting and `OCBWB+SYNCO+ICBI`; the second value was
+  visible with no additional cache flush (`CCR=0x105`), consistent with the
+  non-cacheable P2 mapping.
 
 ### ILRAM reuse after boot `[STATIC][DOC]`
 
@@ -214,11 +248,10 @@ calculation; the actual TLB/PMB state is not independently established by the
   reserved bits set. No entry matches the firmware image, stack anchor or
   framebuffer addresses.
 - These words are not a valid PMB initialization table; they are consistent
-  with overwritten/scratch content in the ILRAM range. The live PMB
-  address/data arrays remain unmeasured; the SH7734 32-bit-boot initial
-  entries (P1/P2 512-MiB mappings to physical `0x00000000..0x1FFFFFFF`) are
-  consistent with the observed physical anchors (`0x8C000000`/`0x8CA00000`
-  P1 and `0xACA00000` P2) if the boot stage left or restored that mapping.
+  with overwritten/scratch content in the ILRAM range. The live PMB contents
+  are recorded above and match the two valid P1/P2 512-MiB mappings to
+  physical `0x00000000..0x1FFFFFFF`; ILRAM does not determine the live
+  arrays.
 
 ### ILRAM access constraints `[DOC][STATIC]`
 
@@ -307,11 +340,12 @@ maintains these globals:
   image (the framebuffer pixels at `0x8CA00000` are the exception inside the
   preceding range).
 - The firmware `0x60000000` window calculation reaches physical `0x10000000`;
-  actual PMB mapping beyond the calculated window is not measured. P1
-  addresses `0x8E070000..0x8FFFFFFF` alias that calculated window; the
-  `0x8E000600` source used by the memory-backed block copy path
-  `0x8C02B384` lies just below it. These upper-SDRAM regions are therefore
-  not evidence of free memory.
+  live PMB entries map the full P1/P2 512-MiB ranges to physical
+  `0x00000000..0x1FFFFFFF`. P1 `0x8E070000..0x8FFFFFFF` (P2
+  `0xAE070000..0xAFFFFFFF`) is the 505-page dictionary pager backing store;
+  the `0x8E000600` source used by the memory-backed block copy path
+  `0x8C02B384` lies just below it. These upper-SDRAM regions are not free
+  memory.
 
 ### Large out-of-image buffers and clear routines `[STATIC]`
 
@@ -330,12 +364,13 @@ literal reference is not ownership or freedom.
 | `0x8D324C00..0x8D326E80` | serial/USB transfer rings |
 | `0x8D327000..0x8D35FFFF` | no direct literal references found; ownership not established |
 | `0x8D360000..0x8D75FFFF` | shared 4 MiB work buffer; detailed below |
-| `0x8D760000..0x8D9FFFFF` | no direct literal references found; ownership not established |
-| `0x8DA00000..0x8DB9A720` | TTS workspace; cleared by `0x8C006A0C` |
-| `0x8DB9A721..0x8DE1FFFF` | no direct literal references found; ownership not established |
+| `0x8D760000..0x8D9FFFFF` | lower reversible-arena head; all-zero in idle state, detailed below |
+| `0x8DA00000..0x8DB9A720` | TTS workspace; cleared by `0x8C006A0C`; available only while TTS is idle |
+| `0x8DB9A721..0x8DD1FFFF` | lower reversible-arena tail; all-zero in idle state |
 | `0x8DE20000` | boot/update scratch (extent not established) |
 | `0xD1000000` | boot0/MERAM/update scratch (`0x80000` bytes used by MERAM test) |
-| `0x8E000000..0x8FFFFFFF` | upper SDRAM: `0x8E000600` memory-backed copy source and P0 window alias; not free |
+| `0x8E000000..0x8E06FFFF` | upper SDRAM below the pager window: `0x8E000600` memory-backed copy source; not free |
+| `0x8E070000..0x8FFFFFFF` | 505-page dictionary pager backing store (P2 `0xAE070000`); detailed above |
 
 - `0x8C005D72` zeroes `0x8D360000..0x8D760000` (`0x400000` bytes) via DMAC
   channel 4 using a 32-byte zero block in ILRAM at `0xE5200000`; it clears
@@ -375,6 +410,32 @@ track individual users but do not exclude other users.
   any part as application RAM while those paths can run. No OS release signal
   for add-ins was found.
 
+### Reversible RAM arenas `[HW]`
+
+- Lower arena `0x8D760000..0x8DD1FFFF`: `0x5C0000` bytes (5.75 MiB) contiguous
+  between the shared 4 MiB buffer (ends at `0x8D760000`) and the OS P2 heap
+  base (`0xADD20000` P2 = `0x8DD20000` P1). The entire range reads zero in the
+  idle state. Subranges:
+  - `0x8D760000..0x8D9FFFFF`: `0x2A0000` bytes (2.625 MiB).
+  - `0x8DA00000..0x8DB9A720`: `0x19A720` bytes TTS workspace, available only
+    while TTS is idle and separable from the surrounding gap/tail.
+  - `0x8DB9A720..0x8DD1FFFF`: `0x1858E0` bytes tail.
+  Pattern writes across the arena remain intact while file I/O, asynchronous
+  audio, LCDC/2D-DMAC and generated P2 code run; zero-filling restores the
+  idle state and normal exit/repeated launches. The TTS workspace must not be
+  included while TTS can run; `0x8C006A0C` clears it.
+- Upper arena `0x8E070000..0x8FFFFFFF` (31.5 MiB, backing of the dictionary
+  pager): a pattern over the first `0x1F50000` bytes (31.3125 MiB) remains
+  intact while file I/O, asynchronous audio, LCDC/2D-DMAC and generated P2
+  code run, with the last `0x40000` bytes available for I/O/code scratch.
+  Reuse requires reconstructing the pager state before exit: clear the table
+  and slab, reload every originally resident page through `0x8C09E73E`, and
+  restore the original table entries. All 320 resident page hashes and the
+  original table contents match after this reconstruction, and normal exit
+  and repeated launches succeed. Clearing the table and zeroing the slab
+  without reloading the resident pages causes a system reboot after add-in
+  exit, so the backing store cannot be left destroyed.
+
 ### Read-only RAM page survey `[HW]`
 
 Read-only page survey on XD-G4800 (4 KiB pages, no writes) measured:
@@ -391,16 +452,17 @@ Read-only page survey on XD-G4800 (4 KiB pages, no writes) measured:
   `0x8DE20000..0x8DE2FFFF` was nonzero.
 - `0x8E500000..0x8FF7FFFF` was nonzero on 6607-6784 of 6784 pages
   across surveys (first nonzero `0x8E500000`, last nonzero `0x8FF7F000`);
-  the zero pages remain unowned and are not evidence of free memory.
+  this range lies inside the dictionary pager backing store described above.
+  Its zero pages are non-resident pager backing pages, not free memory.
 
 Zero pages do not establish ownership, no allocator or ownership flag was
 found for the unreferenced ranges, and no public syscall exposes general
 SDRAM allocation or bulk-buffer ownership. The TTS workspace
 (`0x8DA00000..0x8DB9A720`), boot/update scratch (`0x8DE20000`, `0xD1000000`),
-MMC/file caches, serial/USB rings, UI work buffer and the shared 4 MiB
-block are used by firmware paths and are not free while those subsystems
-are active. Cross-model EX-word layouts are referenced in
-`07-references.md`.
+MMC/file caches, serial/USB rings, UI work buffer, shared 4 MiB block and
+dictionary pager backing store are used by firmware paths and are not free
+while those subsystems are active. Cross-model EX-word layouts are referenced
+in `07-references.md`.
 
 ### Factory memory-test routines `[STATIC]`
 

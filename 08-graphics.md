@@ -512,6 +512,12 @@ Main function-table entries (index/offset from `0x8C178FC8`):
 | `0xFE960000` | VOU (video output unit) | public SH7724 address `[DOC]`; no literal reference found in snapshot `[STATIC]` |
 | `0xFFE80000` | 2DG (public SH7734 address) | no reference in snapshot `[STATIC]` |
 
+- 2D-DMAC destination alignment `[HW]`: a destination framebuffer at
+  physical `...7FC` (4-byte aligned, not 8-byte aligned) wrote its first
+  four output bytes four bytes before the supplied destination address,
+  shifting the row and causing 63 mismatched samples; the LCDC framebuffer
+  at `+0x30` (16-byte aligned) and a 32-byte-aligned destination were
+  pixel-exact. Framebuffer destinations should be at least 8-byte aligned.
 - 2D-DMAC hardware behavior `[HW]`: firmware routines `0x8C006BEE`
   (with clock wrappers `0x8C006BB0`/`0x8C006BCC`) and `0x8C007F7E`
   program CH0 registers `0xFEA00014/20/80..0x90` for RGB565 rectangle
