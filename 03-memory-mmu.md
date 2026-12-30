@@ -445,6 +445,61 @@ factory-test-only and destructive.
   `libdataplus` `sbrk` region ending at `0x74008000` is a linker/library
   layout, not a proven OS memory limit.
 
+### OS P2 heap allocator `[STATIC][HW]`
+
+- Public entry points used by graphics and UI code:
+  - `0x8C0B0CF0(size, unused)` allocates; `size==0` or
+    `size>0x7FFFFFFF` returns null. Requested size is rounded to
+    `((size-1)&~3)+4` before allocation.
+  - `0x8C0B0C48(ptr)` frees a non-null block; it writes 0 to the first
+    user word and coalesces with adjacent free-list blocks when the
+    addresses touch. It never returns memory to the backing bump
+    pointer (the break never shrinks).
+- Internal state:
+  - `0x8C0B0DD4=0x7FFFFFFF` maximum request guard;
+    `0x8C0B0DD8=0x8C6B4228` free-list head pointer;
+    `0x8C0B0DDC=0xFFE7FFFF` FPSCR mask; `0x8C0B0DE0=0x8C0B0C48`.
+  - `0x8C6B4220` bump break, `0x8C6B4228` free-list head.
+  - `0x8C04FAF4` backing allocator adds the block size to the break
+    and returns `-1` when it would exceed the literal limit
+    `0xADE20000` at `0x8C04FB14`.
+  - `0x8C0B0D92` rounds new bump blocks using the multiplier at
+    `0x8C1CE3D0` and the divide helper `0x8C0B0024`; it stores
+    `size-4` in a 4-byte header immediately before the returned
+    pointer (`ptr-4`). The free-list head is a block header storing
+    `[0]=size` and `[1]=next`.
+  - The same heap supplies the 0x10-byte free-list nodes and 0x14-byte
+    allocation records used by the P3 pool allocator (`0x8C171F04` /
+    `0x8C171F38`), so pool metadata lives in the P2 heap.
+- Hardware-observed behavior `[HW]`:
+  - Live `*0x8C1CE3D0=0x400`, limit `0xADE20000`, break
+    `0xADD86000`, free head `0xADD20400`, `0x8C6B4224=2`.
+  - Requests `0`, `0x80000000` and `0x100000` returned null with the
+    break unchanged.
+  - 14 requests from 1 through 8192 bytes all succeeded with 4-byte
+    alignment and zero read/write errors. Small requests were served
+    from existing free-list fragments at 4-byte alignment with headers
+    equal to the rounded request (e.g. 1/3/4 -> header 4 at
+    `ADD20404`; 7 -> header 8 at `ADD25C04`; 16 -> header `0x10` at
+    `ADD2D4A0`; 256 -> header `0x100` at `ADD2E2FC`).
+  - New bump blocks consumed `round_up(request,0x400)+0x400` bytes and
+    returned 0x400-aligned pointers with 0x400-granular headers: 1023
+    bytes -> `ADD86400`, header `0x400`, break delta `0x800`; 4095 ->
+    `ADD86C00`, header `0x1000`, delta `0x1400`; 8191 -> `ADD88000`,
+    header `0x2000`, delta `0x2400`. Repeating the same size reuses
+    the freed block with zero break delta. The sweep moved the break
+    from `0xADD86000` to `0xADD8A000`.
+  - Free/reuse: freeing a block and reallocating its size returns the
+    same address (`RB=1`, `RA=1` for 0x100-byte blocks); blocks that
+    were not adjacent in the fragmented heap do not coalesce.
+  - A large `0x4B000` request returned `0xADD3B000` (physical
+    `0x0DD3B000`) and read/write passed; freeing left the break at
+    `0xADD8A000`.
+  - Executable-code use: calling generated SH-4A code through the P1
+    alias of a heap block or through a P3 pool allocation faulted and
+    terminated the add-in; generated code requires an established
+    executable mapping rather than these data allocations.
+
 ### R-GPVG work/surface pool `[STATIC][HW]`
 
 - `0x8C023494` initializes a dedicated memory-manager region with
@@ -488,7 +543,7 @@ factory-test-only and destructive.
   `0`/`0` to `0x800`/`0x800`; after surface destruction `USED` returned to
   `0` while `MAX` remained `0x800` as the peak, and the list heads returned
   to `0xADD203F0`/`0xADD20C40`.
-- Direct allocator probes with no user surfaces live `[HW]`:
+- Direct allocator observations with no user surfaces live `[HW]`:
   requests `0x1000`, `0x4000`, `0x10000`, `0x20000`, `0x30000` and
   `0x40000` succeeded (`32`-byte alignment); for example `0x40000`
   returned base `0xD100AB80`. Requests `0x4B000` and `0x50000` failed
@@ -502,7 +557,7 @@ factory-test-only and destructive.
   failed. The `0x4B000` backing store required by a 480x320 RGB565
   surface exceeds the largest idle free block.
 - Runtime P3 allocator list snapshot `[HW]`: with the 240x160 and 320x240
-  probe surfaces live, the free list had `D1000000..D1012780`
+  observed surfaces live, the free list had `D1000000..D1012780`
   (`0x12780`). The allocated list was `D1012780` (`0x25800`, 320x240
   surface), `D1037F80` (`0x12C00`, 240x160 surface), `D104AB80`
   (`0x1000`), `D104BB80` (`0x1000`), `D104CB80` (`0x31000`, default
@@ -532,6 +587,23 @@ factory-test-only and destructive.
   an unsupported alignment, `0xFFFFFF06` when no free block can satisfy
   the request, and `0xFFFFFF04` when the P2 heap cannot allocate an
   internal 16-byte list node or the 20-byte record.
+- Additional hardware observations `[HW]`: `0x8C17207A(0x1000,16,0,&out)`
+  returned `0xD1011780`, `(0x8000,0x1000)` returned `0xD100A000`, and
+  `(0x2000,0x8000)` returned `0xD1010000`, all aligned and read/write
+  verified, while `(0x20000,0x1000)` failed with `0xFFFFFF06` when the
+  two live surfaces occupied `0x38400` bytes. All frees restored the
+  free/alloc list heads (`0xADD203F0`/`0xADD2D4CC`) and `USED/MAX`
+  (`0x38400/0x38400`). The direct call needs all four arguments; the
+  record pointer is returned through the fourth (`r7`) argument.
+- Resource-slot table `[STATIC][HW]`: `0x8C1724C0` initializes two
+  16-bit entries at `0x8C6AD900` to `0xFFFF` when `0x8C6B429C==0`,
+  sets `0x8C6B429C=1`, and populates a 64-entry table at
+  `0x8C6AD904` (20-byte stride containing index/mask-derived words for
+  the 64 resource bits) used with the 2-bit slot array and companion
+  routines around `0x8C172538..0x8C1726F0`. Live values read
+  `0x8C6AD900=0x0020FFFF` and first record words `0,1,0,1,0`. The
+  table is a 64-resource tracking structure, not a general memory
+  pool.
 - `0x8C17224A(record)` frees the allocation by looking up the record's
   `+0x00` base in the allocated list. It returns `0` on success or
   `0xFFFFFF03` if the base is not in that list. It dereferences `record`

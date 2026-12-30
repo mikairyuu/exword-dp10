@@ -242,11 +242,21 @@ RGB565 output in the following operations:
   a direct LCDC one-shot starts asynchronously to panel scan;
   CPU-timer pacing and waiting for LCDC frame-end do not align to
   panel scan. A two-half partial-window pipeline shows a visible seam.
+  Continuous LCDC mode with side A/B registers and per-frame `MRS`
+  switching at frame completion (polling `LDSR.MRS`) avoids asynchronous
+  one-shot starts: 120 changing frames completed at 528-530-tick
+  intervals (about 62 fps) with 3% CPU presentation work and both
+  framebuffers pixel-exact; the panel-window command must be sent once
+  before scanout, not every frame. See `08-graphics.md`.
 - VEU and BEU become accessible with `MSTPCR2` bit 22 and bit 24
   cleared respectively. Both accept direct P3 addresses and perform
   pixel-exact 240x160 RGB565 P3-to-P3 copies: VEU in `0x1F` ticks (31,
   quadrants `F800/07E0/001F/FFFF`) and BEU in `0x22` ticks (34,
-  `EV=0x00010001`).
+  `EV=0x00010001`). VEU also scales 240x160 to 480x320 in ordinary
+  SDRAM in 164 ticks and 320x240 in 59 ticks, with LPF, deblocking and
+  median filters; BEU performs fixed-alpha, three-layer and
+  transparency-keyed RGB565 compositing. See `08-graphics.md` for
+  detailed measurements and the external BLT/Cmod2A static findings.
 
 Surface teardown releases and destroys surfaces, leaving pool `USED=0`
 (`MAX=0x38400`) and object allocator current `0xF040`/peak `0xF1D0`;

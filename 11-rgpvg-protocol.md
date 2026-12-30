@@ -933,7 +933,7 @@ the descriptor and ownership model above:
   rejected the request. A 240x160 + 320x240 pair (`0x12C00` +
   `0x25800` bytes) is within the observed working range, so the
   240x160 -> 480x320 target surface cannot be allocated in this runtime
-  configuration through the standard create API. Direct allocator probes
+  configuration through the standard create API. Direct allocator observations
   with no user surfaces live succeeded up to `0x40000` and returned
   `0xFFFFFF06` at `0x4B000`, placing the largest idle free block at
   `0xD1000000..0xD104AB80` (`0x4AB80` bytes); details are in
@@ -1153,7 +1153,7 @@ the descriptor and ownership model above:
   not perform nearest-neighbour geometric scaling; the region beyond
   the source dimensions behaved like source-coordinate clamping/edge
   extension.
-- Physical-address coherence probes `[HW]`: hand-built RGB565
+- Physical-address coherence observations `[HW]`: hand-built RGB565
   descriptors with masked physical addresses passed the source/
   destination validators and completed the GPU path (fresh `S3`,
   `+0xBCC=1`, `COST=0x26`), but CPU/GPU readback did not match.
@@ -1175,6 +1175,19 @@ the descriptor and ownership model above:
   (`381683 us` total, about `23855 us/frame`, `41.9 fps`). One
   full-screen `sys_refresh(-48,0,528,320)` returned `1` and took 1020
   ticks (`31128 us`).
+- Other accelerator comparisons `[HW]`: VEU copies a 240x160 RGB565
+  P3 surface in 31 ticks, scales 2x to 480x320 into ordinary SDRAM in
+  164 ticks (59 ticks for 4/3 320x240), and filters with LPF/deblock/
+  median; BEU copies 240x160 in 34 ticks, blends fixed alpha in 6 ticks
+  at 64x64, and composites three layers in 4 ticks. With 2D-DMAC,
+  240x160 1:1 BEU and DMAC transfers overlapped to 63 ticks total
+  (standalone 34 and 39 ticks), while 2x VEU and DMAC scaling
+  serialized (321 ticks total versus 164/164 standalone) because of
+  shared SDRAM bandwidth. Continuous-mode LCDC with side A/B register
+  flipping sustains 120 changing frames at 528-530-tick intervals with
+  3% CPU presentation work and atomic frame-end buffer switches; see
+  `08-graphics.md` for display timing, VEU/BEU registers and the static
+  BLT/Cmod2A investigation.
 - Sustained blit and credit flow `[HW]`: 50 bursts of four 160x120
   selector-65 blits (200 blits total) completed with zero mismatches.
   Software FIFO credit was set to `0x104` initially and after each
@@ -1597,7 +1610,7 @@ geometric transform.
   from `0x8C17207A` (top-down first-fit over the `0xA0000` byte pool
   at `0xD1000000`). A `480x320` create after a `240x160`
   create fails because of a contiguous-free-block/allocator constraint,
-  not a total pool-size overflow. Direct hardware allocator probes
+  not a total pool-size overflow. Direct hardware allocator observations
   place the idle largest free block at `0x4AB80` bytes
   (`0xD1000000..0xD104AB80`), smaller than the `0x4B000`-byte 480x320
   backing store; see `03-memory-mmu.md`.

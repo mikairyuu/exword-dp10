@@ -68,19 +68,27 @@
   480x320 pixel-exactly into centered LCD physical `0x0CA00030` (about
   5.0 ms standalone and 7.1-7.6 ms concurrently with LCDC scanout).
   Double-buffering that framebuffer with a 480x320 RGB565 OS-heap
-  framebuffer sustains 300 changing frames at 485 ticks/frame
-  (~14.8 ms, 67.5 fps) free-running and 547 ticks/frame (~16.7 ms,
-  59.9 fps) with 546-tick pacing, with about 0.56 ms/frame CPU
-  presentation work; moving content tears at both edges because a
-  direct LCDC one-shot starts asynchronously to panel scan. VEU and BEU
-  are accessible with `MSTPCR2` bits 22 and 24 cleared and copy 240x160
-  RGB565 P3-to-P3 at 1:1 in 31/34 ticks. A 32-bit-store CPU 2x
-  nearest-neighbour scaler is pixel-exact at about 41.9 fps and a
-  full-screen `sys_refresh` takes about 31.1 ms. Hand-built descriptors
-  targeting masked physical framebuffer/add-in RAM addresses validate
-  and complete on other GPU paths but do not produce matching CPU
-  readback; see `11-rgpvg-protocol.md` for commands, registers,
-  surface details and negative results.
+  framebuffer in continuous LCDC mode, switching register sides at
+  frame end (`LDRCNTR.MRC=0`, pending `MRS`, `LDSR.MRS` as the frame
+  boundary), sustains 120 changing frames with 119 completed flips,
+  528-530-tick frame intervals (~62 fps) and about 3% CPU presentation
+  work; both buffers read back pixel-exact. The older direct one-shot
+  path sustained 485 ticks/frame free-running or 547 ticks/frame with
+  546-tick pacing but tears at both edges because its start is not
+  panel-scan aligned. VEU and BEU are accessible with `MSTPCR2` bits 22
+  and 24 cleared: VEU copies 240x160 RGB565 in 31 ticks, scales 2x to
+  ordinary SDRAM in 164 ticks and 4/3 in 59 ticks with exact quadrant
+  interiors, and implements LPF/deblock/median filters; BEU copies in
+  34 ticks and performs fixed-alpha, three-layer, transparency-keyed
+  and `AMUX` compositing. VEU and 2D-DMAC large-frame transfers
+  serialize on SDRAM bandwidth, while BEU and 2D-DMAC small-copy
+  transfers overlap modestly. A 32-bit-store CPU 2x nearest-neighbour
+  scaler is pixel-exact at about 41.9 fps and a full-screen
+  `sys_refresh` takes about 31.1 ms. Hand-built descriptors targeting
+  masked physical framebuffer/add-in RAM addresses validate and complete
+  on other GPU paths but do not produce matching CPU readback; see
+  `11-rgpvg-protocol.md` for commands, registers, surface details and
+  negative results.
 
 - For an add-in, the usable graphics surface without a custom driver is:
   write RGB565 pixels to the framebuffer (`P2 0xACA00000`), then call the
@@ -442,6 +450,7 @@ Main function-table entries (index/offset from `0x8C178FC8`):
 | `0xFE940000` | LCDC side A | LCDC driver; side B mirror `0xFE941000` |
 | `0xFEA00010..0x001FC` | 2D-DMAC | CHSTCLR/CHPRI/CHnCTRL/CHnSWAP/CHnSAR/CHnDAR/CHnDPXL/CHnSFMT/CHnDFMT/CHnSARE/CHnDARE/CHnDPXLE; firmware drivers reference CH0 registers at `0x8C006BEE` and `0x8C007F7E` |
 | `0xFE980000`, `0xFE990000` | JPU (JPEG processing unit) | referenced from `0x8C2AF8B0` and related code |
+| `0xA4CD0000` | external BLT/Cmod2A UI accelerator | only direct references at `0x8C01CEBC` and `0x8C01D10C`, reached from UI draw/blit `0x8C01F85A` `[STATIC]` |
 | `0xFE960000` | VOU (video output unit) | public SH7724 address `[DOC]`; no literal reference found in snapshot `[STATIC]` |
 | `0xFFE80000` | 2DG (public SH7734 address) | no reference in snapshot `[STATIC]` |
 
@@ -530,6 +539,116 @@ GPVG command stream. The public SH7724 manual gives their register maps
 The snapshot contains no DirectFB strings, Linux fbdev/UIO/DRM driver
 stack, or 2DG display-list builder; its graphics stack is the in-image
 LCDC driver, OS 2D UI layer and Renesas R-GPVG OpenVG/EGL/RGL libraries.
+
+## Display synchronization, VEU/BEU and BLT/Cmod2A notes `[HW][STATIC]`
+
+### LCDC timing, status and continuous side switching `[HW]`
+
+- Live draw state: `LDDFR=3`, side-B `MLDDFR=3`, `LDCNT1R=1`,
+  `LDCNT2R=3`, `MLDSM1R/MLDSM1RB=1` (one-shot, `OS=1`), `LDINTR=0`,
+  `LDSR=1`, `LDRCNTR=0`, `LDRCR=0`, `LDDDSR=0`, `LDDCKR=0x3C`,
+  `MLDDCKPAT1R=0x03333333`, `MLDDCKPAT2R=0x33333333`,
+  `MLDMT1R/MT1RB=0x10001007`, `MLDMT2R/MT2RB=0x02011103`,
+  `MLDMT3R/MT3RB=0x0A01160B`, `MLDPMR=3`, `MLDHPDR/VPD=0`.
+- Timing registers: `MLDHCNR=0x00420047` (visible 528 px, total
+  568 px = 71 characters), `MLDHSYNR=0x00040043`, `MLDVLNR=0x01400158`
+  (visible 320 lines, total 344 lines), `MLDVSYNR=0x00020148`;
+  total 195,392 dots/frame. `MLDMT1R` selects SYS16a (`IFM=1`,
+  `MIFTYP=7`) and `MLDMT2R` selects 16-bit SYS timing.
+- Direct one-shot with heavy `LDSR`/`LDINTR` polling: `MLDSM2R.OSTRG`
+  cleared in 1 tick; `LDSR.MRLS` progressed through lines 1..319
+  (`0x13F`) with about 319-320 line changes; `LDSR.MRS` stayed 0.
+  Completion came via `0x8C604DEC` (path `02`, occasionally `LDINTR`
+  bit 2); `VSS`/`VES` status bits were not observed, and a 1000-tick
+  idle poll showed no status/MRLS changes, `ST=1`, `MRS=0`.
+- Continuous mode (`OS=0`) with side A/B registers separately
+  programmed to two framebuffers was verified:
+  - `LDRCNTR.MRC=1` auto-toggled `LDSR.MRS` (11 transitions observed in
+    a 6000-tick window; later intervals were `0x211..0x212` ticks).
+  - Manual `LDRCNTR.MRS` requests (`MRC=0`) changed `LDSR.MRS` at the
+    next frame end: request latencies were `0x127` ticks (to side B) and
+    `0x20F` ticks (to side A).
+  - A 120-frame pipeline rendering into the inactive framebuffer via
+    2D-DMAC and flipping `MRS` each frame completed 119 flips, no
+    errors, 528-530-tick intervals (about 62 fps), total `0xF60E` ticks,
+    flip-wait total `0x7886`, 2D-DMAC total `0x75E2` (max `0x10A`),
+    CPU presentation total `0x765` (3%). Both buffers read back
+    pixel-exact (`MIS0=MIS1=0`). Sending the panel-window command every
+    frame while scanout is active stalled it for about 259 ticks per
+    frame (31 fps, 26% CPU); sending it once before continuous scanout
+    removes the stall.
+  - Side-switching is atomic at frame completion and avoids the
+    asynchronous one-shot start that tears moving content. Restoring
+    the LCDC registers and invoking the firmware full display update
+    returned `RC=0`, `DONE=1`, `T=0x2FC`.
+
+### VEU RGB565 scaling and filtering `[HW]`
+
+- With `MSTPCR2` bits 22/24 cleared (`0x569FF78C`), VEU and BEU
+  readbacks expose `VEU=0x40,0x00A000F0,0x00060301` and
+  `BEU=0x40,3`; both clocks restore to `0x57DFF78C`.
+- VEU RGB565 output:
+  - 240x160 1:1 P3->P3: 31 ticks, zero mismatches, quadrant samples
+    `F800,07E0,001F,FFFF`.
+  - 240x160 -> 480x320 2x into OS-heap physical SDRAM: 164 ticks,
+    interior zero mismatches, exact quadrant samples, 0x63C
+    interpolated boundary pixels, CRC `0xDE5FE0DC`.
+  - 240x160 -> 320x240 4/3 into P3 SDRAM: 59 ticks, interior zero
+    mismatches, exact quadrant samples, 0x45C boundary pixels.
+  - `VRPBR` 32 vs 64 at 2x: 164 ticks, interior zero mismatches, CRC
+    changed (`0x51373B68`), boundary pixel count changed from 0x63C to
+    0x129C.
+  - LPF 3-tap on alternating columns: 69 ticks, 35,264 non-source
+    interior pixels, gray samples `0x7BEF`; 5-tap: 77 ticks, same gray
+    samples. On a single-column impulse, 3-tap produced
+    `0x39E7,0x7BEF,0x39E7` at x-1/x/x+1 while 5-tap produced
+    `0x39E7,0x5AEB,0x39E7`, matching 1-2-1 and 1-4-6-4-1 kernels.
+  - Deblocking (`VFMCR=0x300`, 3-tap): 69 ticks, 320 changed pixels at
+    a vertical step, samples `0x39E7,0xBDF7,0xFFFF`; median
+    (`VFMCR=0x10000`): 71 ticks, only the isolated white pixel became
+    `0x0000`.
+- VEU and 2D-DMAC 2x scaling concurrently: VEU solo 164 ticks, 2D-DMAC
+  solo 164 ticks, concurrent total 321 ticks with both outputs
+  verified; the engines do not overlap memory-bound scaling (shared
+  SDRAM bandwidth).
+
+### BEU blending, compositing and direct LCDC handshake `[HW]`
+
+- 240x160 RGB565 P3->P3 copy: 34 ticks, `EV=0x00010001`, zero
+  mismatches.
+- 64x64 fixed layer-alpha red-over-green blend: alpha 0 -> `0x07E0`,
+  `0x80` -> `0x8400`, `0xFF` -> `0xF800`, uniform output in 6 ticks.
+- Three-layer compositing (`LAY=0`, child sizes 32x32 and 16x16 at
+  `(0,0)` and `(16,16)`): 4 ticks, zero mismatches over 64x64;
+  samples `P44=0xF800`, `P2020=0x07E0`, `P4040=0x001F`.
+- Transparency keying (`BPCCR0.SAPE21=1`, `BPCCR21.AP=0` with RGB565
+  white compare value): white child pixels became transparent (parent
+  green showed) while red remained opaque, zero mismatches. With
+  `BBLCR0.AMUX2=1` on RGB565 (no pixel alpha), alpha falls back to 255
+  so the child remained opaque even with `V2AP=0`.
+- Direct BEU output mode `BBLCR1.MT=0b100` (LCDC): with `BESTR` started
+  the BEU remained busy waiting for LCDC (`BSTAR=1`, `BEVTR=0`) and
+  LCDC `LDCNT2R=3` stayed unchanged; `BESTR=0` plus reset returned
+  status/event to 0. Full coupled BEU->LCDC refresh was not run.
+- BEU and 2D-DMAC 1:1 240x160 concurrency: BEU solo 34 ticks, DMAC solo
+  39 ticks, concurrent total 63 ticks; source and both destination CRCs
+  matched (`0x5A4FE93C`).
+
+### External BLT/Cmod2A accelerator `[STATIC]`
+
+- Only `0x8C01CEBC` and `0x8C01D10C` directly reference `0xA4CD0000`;
+  both are called from the UI draw/blit path `0x8C01F85A`.
+- Sequence: read/modify `0xA4CD0000` preserving bits 9:8 (`&0x300`),
+  OR `0x00010020` (first path) or `0x00010000` (second path), program
+  `+0x04..+0x1C`, call `SynchronizeDataOperation`, set
+  `0x8C61A4E4=1`, call sync helper `0x8C2695B4`, then set bit 0 and
+  poll bit 24 of `0xA4CD0000`; completion clears `0x8C61A4E4`.
+- `0x8C01D10C` also writes `0xA4CD0070`; source/destination state uses
+  `0xACB9CC60`/`0xACBEF460`, framebuffer base `0xACA00000`, row offset
+  `x*2 + y*0x420`; `MSTPCR2 (0xA4150038)` state gates the block.
+- No public add-in API or hardware access was established for it; it is
+  a separate UI/compositor accelerator, not the public SH7734 2DG
+  (`0xFFE80000` is absent from the snapshot).
 
 ## Internal OS graphics APIs usable without a custom driver `[STATIC]`
 
