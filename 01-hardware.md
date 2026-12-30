@@ -60,6 +60,33 @@ Verified CPG (`0xA4150000`) register values:
   - `fadd`: 3.05 cycles/op (SH7734 FADD latency 3);
   - `fmul`: 5.08 cycles/op (SH7734 FMUL latency 5).
 
+#### Runtime CPU divider profiles `[HW]`
+
+- Writing `FRQCR` with the KICK bit while interrupts were masked (keeping
+  `PLLCR=0x5000`, `FRQCRB=0x00020002`, `FCLKACR=0x157`,
+  `SPUCLKCR=0x183`, the S/B/P dividers and voltage unchanged) accepted IFC
+  values `2`, `1` and `0`: `0x0F202203`, `0x0F102203` and `0x0F002203`.
+  Each write read back exactly, `LSTATUS` cleared immediately, and
+  `PLLCR`/`FCLKACR`/`SPUCLKCR` stayed at their boot values.
+- A fixed 1,000,000-iteration `add #1`/`dt`/`bf` loop took `0xD3A` ticks
+  at IFC=2, `0x69D` at IFC=1 and `0x34F` at IFC=0 (about 2x and 4x
+  faster). A 4,000,000-iteration loop executed from an OS P2 heap buffer
+  changed only from `0x3EC8F` to `0x3A956` and `0x3993C` ticks (about
+  1.09x faster), consistent with instruction-fetch/bus limitation.
+- The same profiles left data-memory, accelerator and peripheral timing
+  essentially constant: 1 MiB P1/P2 copies were `0x8A0/0x16FB`,
+  `0x858/0x15F0` and `0x83B/0x1508`; fills stayed `0x4F7..0x506`; a
+  240x160 BEU copy stayed `0x46`; a 240x160 2D-DMAC copy stayed `0x19F`;
+  RTC seconds measured `0x8000` timer ticks at IFC=2 and IFC=0.
+- The public SH7724 divider table maps IFC `2/1/0` to `/4`, `/3`, `/2`
+  `[DOC]`, predicting only 1.33x and 2x core-clock changes. The measured
+  integer-loop scaling is 2x and 4x, so the effective Iphi response on
+  this device is larger than that table predicts. If stock Iphi is
+  49.152 MHz, the tested IFC=0 effective rate is about 196.6 MHz, below
+  the documented 500 MHz maximum. No PLL/STC, bus, peripheral or voltage
+  setting was changed; `FRQCR` was restored to `0x0F202203` and
+  `MSTPCR2` returned to `0xD7DFF78C`.
+
 ### Module-stop register access map `[STATIC]`
 
 CPG module-stop registers are `MSTPCR0=0xA4150030`,

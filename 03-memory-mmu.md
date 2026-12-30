@@ -494,8 +494,68 @@ rate (about 30.5 us per tick):
   `0xF6000000 + (i << 8)`, data arrays at `0xF7000000`/`0xF7800000`) found
   38 valid entries (`[HW]`) and no entry whose VPN covers `0xE0000000`.
   Under the active MMU, the SH-4A store-queue region `0xE0000000` therefore
-  has no user TLB translation; an explicit TLB insertion or remapping would
-  be required before it could be accessed.
+  has no translation until an entry covering it is installed.
+- Memory-mapped UTLB array accesses must execute from the P1/P2 area
+  `[DOC]`; P2-resident read/write helpers with `ICBI` read and updated a
+  chosen invalid entry successfully, while P0-area accesses faulted
+  `[HW]`. A representative unused entry had address-array value
+  `0x74000200`, data-array values `0x0C9D006C` and `0x00003620`; after
+  installing and restoring the temporary mapping, the entry was left
+  invalid with the same stored values.
+- With `AT=1`, the store-queue area `0xE0000000..0xE3FFFFFF` translates
+  through a UTLB entry: VPN selects the SQ page, PPN selects the transfer
+  destination and the low address bits select SQ0/SQ1 and the 32-byte
+  offset `[DOC]`. A temporary 1 MiB page entry mapping virtual
+  `0xE0000000` to physical `0x0D700000` (valid and dirty) was installed
+  with interrupts masked from a P1/P2-resident path. Writes to
+  `0xE0000000..0xE000001F` and `0xE0000020..0xE000003F` filled SQ0 and
+  SQ1, and privileged reads at `0xFF001000` and `0xFF001020` returned the
+  written patterns (`0x11110000` and `0xAAA10000` at index 0) `[HW]`.
+  The entry needs `D=1`; writes with `D=0` raise an initial-page-write
+  exception `[DOC]`.
+- Issuing `PREF` for `0xE0060000` and `0xE0060020` with that mapping
+  transferred both 32-byte queues to physical `0x0D760000`/`0x0D760020`,
+  verified through the P2 alias (`0xAD760000`); all 64 bytes matched
+  `[HW]`. The transfer destination combines the UTLB PPN with page-offset
+  bits from the virtual prefetch address, as described in the SH7724
+  manual `[DOC]`.
+- Store-queue copy benchmark (32-byte chunks: eight longword stores per
+  queue plus one `PREF` to drain it, then a `SYNCO`; the SQ-written
+  destination was compared through P2, `MIS=0`):
+
+  | Size | Store queue | P1 cached `pref` copy | P2 uncached `pref` copy | SH-DMAC0 ch1 |
+  |---:|---:|---:|---:|---:|
+  | 64 KiB | `0x07D` | `0x070` | `0x06F` | `0x162` |
+  | 256 KiB | `0x1F0` | `0x1BC` | `0x1BB` | `0x587` |
+  | 512 KiB | `0x3E1` | `0x377` | `0x377` | `0xB10` |
+
+  In this eight-store-plus-prefetch form the store-queue path was slightly
+  slower than the cached prefetch copy and about 2.8x faster than the
+  SH-DMAC0 channel-1 copy. The P1 destination was invalidated with `OCBI`
+  before each comparison copy.
+
+### Cached write-back mappings `[HW][DOC]`
+
+- A temporary 64 KiB UTLB page mapped virtual `0x50000000` to physical
+  `0x0D800000` with cache enabled and copy-back mode (`C=1`, `WT=0`,
+  writable, dirty). Filling physical memory with `0x11223344`, invalidating
+  the virtual range, storing `0xA1B2C3D4` at virtual `+0x100` and executing
+  `SYNCO` left the P2 physical alias at `0x11223344` (delayed write-back).
+  `OCBWB` on that line followed by `SYNCO` made the P2 alias read
+  `0xA1B2C3D4`, confirming explicit dirty-line flush behavior `[HW]`.
+- A 16 KiB buffer filled and read 32 times through the virtual copy-back
+  mapping, a P1 cached alias and a P2 uncached alias gave:
+
+  | Access | Virtual copy-back | P1 cached | P2 uncached |
+  |---|---:|---:|---:|
+  | 32 x 16 KiB fill | `0x27D` | `0x27C` | `0x9CA` |
+  | 32 x 16 KiB read-sum | `0x164` | `0x170` | `0x9CA` |
+
+  The virtual copy-back mapping performed like the P1 cached mapping; P2
+  uncached fill was about 3.9x slower and read-sum about 6.8x slower.
+  The first and last words of both filled ranges matched after flush, the
+  accumulated read checksum was `0x00BA0000`, and both boundary coherence
+  checks passed `[HW]`.
 
 ### MERAM direct window `[DOC][HW]`
 

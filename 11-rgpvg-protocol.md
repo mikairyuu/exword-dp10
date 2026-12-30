@@ -1217,6 +1217,11 @@ the descriptor and ownership model above:
   CPU RGB565 opaque copy baselines over the same 128 sprites took
   `0xD9` ticks; a CPU transparent-key baseline took `0x215` ticks.
   Selector-65 copies are opaque in these runs (no source keying).
+- Complete 128-sprite selector-65 grid with event clear/flush/wait and
+  credit reset per batch: batch sizes `1/2/4/6` took
+  `0x2A1/0x25E/0x23D/0x232` ticks, all `MIS=0` (single-draw credit cost
+  `0x26`; batch `8` would cost `0x130` and was not run against the
+  `0x104` window).
 - 2D-DMAC copies the same rectangle sizes faster than GPU selector-65
   blits (`0x191` ticks for 600 8x8 copies and `0x97` ticks for 128
   16x16 copies, both pixel-exact), because each tiny GPU draw has
@@ -1234,6 +1239,13 @@ the descriptor and ownership model above:
   remained a pointer. In this sequence, translation had to be applied
   before rotation to bring the rotated geometry into the positive
   target quadrant.
+- Selector-66 scale(2,2) over a 240x160 target/source produced exact
+  nearest-neighbour pixels `dst(x,y)=src(x>>1,y>>1)` (`MIS=0`) in
+  `0x93` ticks (submission `0x19`, wait `0x78` ticks), versus a
+  `0x167`-tick CPU scale-2 baseline from 128x128 to 240x160. Applying
+  selector 25 translate(120,80) then selector 28 rotate(30 degrees)
+  rendered `0x1CEF` non-background pixels in `0x2FDF` ticks; that
+  arbitrary-angle case was not pixel-compared.
 - 8bpp source formats with selector 65 and RGB565 destination (sampled
   at x = `0,1,2,3,7,8,15,16,31,32,63,128`):
   - Format 6: fixed grayscale reduction `R=x>>3`, `G=x>>2`, `B=x>>3`

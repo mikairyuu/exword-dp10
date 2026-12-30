@@ -619,6 +619,11 @@ LCDC driver, OS 2D UI layer and Renesas R-GPVG OpenVG/EGL/RGL libraries.
   (visible 320 lines, total 344 lines), `MLDVSYNR=0x00020148`;
   total 195,392 dots/frame. `MLDMT1R` selects SYS16a (`IFM=1`,
   `MIFTYP=7`) and `MLDMT2R` selects 16-bit SYS timing.
+- CPU `FRQCR.IFC` profile changes across `2/1/0` left
+  `MLDHCNR=0x00420047`, `MLDVLNR=0x01400158`, `MLDMT1R=0x10001007` and
+  `LDDCKR=0x3C` unchanged, and full display refreshes completed at each
+  profile; measured refresh times varied from `0x285` to `0x402` ticks
+  `[HW]`.
 - Direct one-shot with heavy `LDSR`/`LDINTR` polling: `MLDSM2R.OSTRG`
   cleared in 1 tick; `LDSR.MRLS` progressed through lines 1..319
   (`0x13F`) with about 319-320 line changes; `LDSR.MRS` stayed 0.
@@ -722,6 +727,61 @@ LCDC driver, OS 2D UI layer and Renesas R-GPVG OpenVG/EGL/RGL libraries.
   opaque blue `0x001F`, and index 4 produced opaque white `0xFFFF`
   (4 ticks, `EV=0x00010001`). The original CLUT was restored.
 
+### BEU indexed layers, palette switching and hybrid rendering `[HW]`
+
+- A full 240x160 8bpp indexed OSD source (`BSIFR=0x3000`, pitch 240,
+  `BTPSR=(160<<16)|240`, 256-entry CLUT at `0xFE933000`, `BBLCR1=0x02010000`
+  selecting input 3 as parent, `BPKFR=0x00000806`) produced a pixel-exact
+  RGB565 layer (`MIS=0`, `EV=0x00010001`): configuration `2` ticks,
+  engine `0x3A` ticks, full 256-entry CLUT write `1` tick, 16-entry write
+  `0` ticks. A second RGB565 child/indexed-parent pass with
+  `BBLCR0=0x400000FF` (CLUT alpha) and `BBLCR1=0x00010000` kept index 0
+  transparent and replaced nonzero indices from another 256-entry palette
+  (`MIS=0`, `EV=0x00010001`, config `2`, engine `0x65` ticks; 256-entry
+  reload `2` ticks).
+- Reloading only 16 CLUT entries for a layer whose indices are all below
+  16 produced a pixel-exact result (`MIS=0`, engine `0x3A` ticks), so
+  partial palettes work when the source index range is bounded. Two
+  240x80 indexed passes with separate 16-entry palettes (scanline palette
+  split) were pixel-exact (`MIS=0`) in `0x41` ticks total with `2` ticks
+  of palette writes; a CPU two-pass expand equivalent took `0xFC` ticks.
+- A 17-step alpha sweep through the CLUT alpha byte (red `0xF800` over
+  green `0x07E0`, alpha values `0x00,0x10,...,0xFF`, `BBLCR0=0x400000FF`)
+  produced:
+  `07E0,1780,2700,3680,4600,5580,6500,7480,8400,8B80,9B00,AA80,BA00,C980,D900,E880,F800`.
+  Interpolation was monotone with exact endpoints and `0x8400` at alpha
+  `0x80`; 8 of the 17 values differed from an 8-bit expanded rounded
+  reference by at most 5 component units, reflecting BEU internal rounding.
+- 64x64 blending toward white (`0xFFFF`) and black (`0x000000`) over
+  parent `0x5285` across 17 alpha steps tracked the expected monotone
+  ramps; against the same rounded reference, white differed in 7 of 17
+  steps and black in 5 of 17, both with maximum 8-bit-expanded component
+  difference `8`. All six legal `LAY[2:0]` orders selected the expected
+  front layer among red/green/blue 32x32 inputs (`6/6` matches).
+- Indexed child placement was verified at `(40,20)` and at clipped
+  `(200,120)` for a 160x120 child over a 240x160 parent; both outputs
+  matched the expected parent/child composition including right/bottom
+  clipping (`MIS=0`).
+- Hybrid 240x160 workload (600 8x8 8bpp tiles plus 128 16x16 keyed 8bpp
+  sprites):
+  - CPU direct RGB565 background took `0x1BA` ticks and direct keyed
+    sprite composite took `0x17C` ticks (`0x336` total). A separate 4bpp
+    direct tile decode baseline took `0x8F` ticks; 8bpp index-to-RGB565
+    expansion took `0x106`.
+  - Hybrid CPU index composition plus BEU indexed expansion and BEU
+    indexed sprite blend took `0x13C` ticks total: tile index copy `0x53`,
+    sprite index copy `0x45`, BEU configuration/engine stages `0x03` and
+    `0x3A` for the background expand, and the remaining `0x67` for the
+    sprite blend stage (palette reloads measured `0`). The hybrid full
+    frame compare reported `0x1600` (5632) differences, exactly the area
+    outside the 128 sprite rectangles where nonzero stale index data
+    remained; the controlled indexed overlay cases above were `MIS=0`.
+- Direct BEU-to-LCDC output attempt with `BBLCR1.MT=0b100` (`528x320`
+  RGB565 source/output) left `BSTAR=1`/`BEVTR=0` after start. Starting an
+  LCDC one-shot update (`LDCNT2R=0x0B`) cleared BEU busy within 1200 ticks
+  but `BEVTR` remained 0; no completed coupled BEU-to-LCDC event was
+  observed, and registers were restored.
+
 ### 2D-DMAC 1:1 copy workloads `[HW]`
 
 - With `MSTPCR2` bits 10 and 26 cleared and positive P3 strides
@@ -729,6 +789,10 @@ LCDC driver, OS 2D UI layer and Renesas R-GPVG OpenVG/EGL/RGL libraries.
   `CHSTCLR=1`, `CHPRI=0x11111111`, `CH0SAR/CH0DAR/CH0DPXL/CH0SFMT/CH0DFMT`,
   then `CH0CTRL=old|0x80000000` followed by `old|0x80000001`; bit 0
   clearing indicated completion. Registers were restored afterward.
+- `CHnDPXL` packs the horizontal pixel count in bits `31:16` and the
+  vertical pixel count in bits `15:0` `[DOC]`; swapping the two fields
+  produces wrong geometry and destination overflow despite the transfer
+  completing normally.
 - 600 8x8 RGB565 copies from a 240x160 source (stride 480 bytes,
   `SFMT=0x01E00003`) to a 320x240 destination (stride 640 bytes,
   `DFMT=0x02800003`) completed in `0x191` ticks with `BAD=0`, `MIS=0`.
@@ -737,6 +801,10 @@ LCDC driver, OS 2D UI layer and Renesas R-GPVG OpenVG/EGL/RGL libraries.
 - For these RGB565 1:1 copies, `CH0CTRL` extra bits `0x500` and a
   negative-stride source layout caused pixel mismatches; `ctrl_extra=0`
   with positive strides was pixel-exact.
+- For 16 separate 8x8 dirty-tile updates between RGB565 buffers, a cached
+  CPU copy loop took `0x05` ticks versus `0x0C` ticks for 16 2D-DMAC
+  launches, all of which completed (`BAD=0`). At 8x8 granularity the
+  per-launch setup dominates `[HW]`.
 
 ### R-GPVG blit workloads, affine draw and 8bpp source formats `[HW]`
 
@@ -750,6 +818,11 @@ LCDC driver, OS 2D UI layer and Renesas R-GPVG OpenVG/EGL/RGL libraries.
   ticks; a CPU transparent-key (skip one bit pattern) baseline took
   `0x215` ticks. The selector-65 copies themselves are opaque; no
   source colour-key mode was exercised.
+- A complete 128-sprite 16x16 selector-65 grid with event
+  clear/flush/wait and credit reset per batch was pixel-exact (`MIS=0`)
+  for batch sizes `1/2/4/6`, taking `0x2A1/0x25E/0x23D/0x232` ticks. A
+  batch of `8` was not run because the per-draw credit cost `0x26`
+  exceeded the `0x104` credit window (`8*0x26 = 0x130`).
 - 2D-DMAC raw copies were faster than GPU blits for equal small
   rectangles (600 8x8: `0x191` vs `0xCB6`/`0xA8C`; 128 16x16: `0x97`
   vs `0x2B4`/`0x23C`). 2D-DMAC does not perform the same keyed/
@@ -766,6 +839,12 @@ LCDC driver, OS 2D UI layer and Renesas R-GPVG OpenVG/EGL/RGL libraries.
   background sentinel `0x1234` also occurs once in the source pattern).
   Reversing the order (rotate then translate) produced `N=0`, and the
   target size registers read `ctx+0xBB4=0x140`, `ctx+0xBB8=0xF0`.
+- Selector-66 scale `2x` on a 240x160 source/target rectangle produced
+  the exact nearest mapping `dst(x,y)=src(x>>1,y>>1)` (`MIS=0`) in
+  `0x93` ticks total (submission `0x19`, wait `0x78`). Translation
+  `(120,80)` followed by `30`-degree rotation rendered `0x1CEF`
+  non-background pixels in `0x2FDF` ticks (not pixel-compared). A CPU
+  scale-2 baseline from 128x128 to 240x160 took `0x167` ticks.
 - 8bpp source formats tested through selector 65 with a 224x160 source
   and RGB565 target (sample x values `0,1,2,3,7,8,15,16,31,32,63,128`):
   - Format 6 produces grayscale RGB565 by direct bit reduction:

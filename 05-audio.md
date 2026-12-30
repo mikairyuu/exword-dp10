@@ -254,6 +254,12 @@ Clock divider selection:
   `C0=C1=1`, `IDLE=1`, `MSTPCR2=0xD7DFF78C`, `FCLKACR=0x157`,
   `SPUCLKCR=0x183`, FSI registers zero, and all SPU2/DSP registers and
   memory hashes back to the parked baseline.
+- Changing only the CPU `FRQCR.IFC` divider (`0x0F202203` -> `0x0F002203`)
+  left `FCLKACR=0x157`, `SPUCLKCR=0x183` and the 48 kHz audio path
+  unchanged: a pump window of `0x800` ticks queued `0x2800` bytes, with
+  chunk counter `6` (including the start chunk), zero short chunks and
+  maximum gap `0x2BB`; stopping returned `MSTPCR2=0xD7DFF78C` with the
+  audio state idle `[HW]`.
 
 ## I2C0 codec/control interface `[STATIC][DOC]`
 
