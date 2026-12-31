@@ -965,12 +965,19 @@ with zero mismatches.
   `0x1200` or `0x1201` disables AA coherently in the pixel shader and
   RMR0/EDCLR; hard-edged triangles render correctly and solid path fill
   took ~17-20% fewer ticks than `0x1202` (pattern fill ~6-7% fewer).
-  Work-buffer-free selector-66 textured image draws are exact
-  (~4.0 Mpx/s over eight 64x48 full-frame draws), but no verified
-  two-texture mask-times-pattern combine was found (a supplied second
-  surface replaced the pattern output; multiply blend mode drew
-  nothing), so work-buffer-free textured triangles remain blocked.
-  Validated IFC/SFC profiles improve the raw triangle workload from
+  Work-buffer-free selector-66 textured image draws are exact, and
+  image-paint modes `VG_DRAW_IMAGE_MULTIPLY` (`0x1F01`) and
+  `VG_DRAW_IMAGE_STENCIL` (`0x1F02`) with a 64x64 A8 (`0x0B`, 8 bpp)
+  triangle mask and RGB565 pattern produce pixel-exact work-buffer-free
+  textured triangles (with image/fill-paint matrices independently
+  controllable after compensation). Thirty-two independently scaled
+  textured-triangle draws at 64x48 took `931` ticks (`28.4 ms`,
+  ~1.13 ktri/s) stock; per-draw image-state build and S3 wait dominate,
+  so the gain over the patterned-path baseline (~1.07 ktri/s)
+  is small, and masked-interrupt clock scaling was not measured for
+  this selector-66 path. Generic blend `0x2004` is `DST_IN`, not
+  multiply (`0x2005`), and is unrelated to image-paint multiplication.
+  Validated IFC/SFC profiles improve the raw path/triangle workload from
   ~1.07 ktri/s stock to ~1.80 ktri/s (`IFC=1/SFC=1`), still dominated by
   CPU span generation/writes and per-triangle state submission. Details
   are in `11-rgpvg-protocol.md`.

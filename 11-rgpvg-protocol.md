@@ -2168,34 +2168,79 @@ geometric transforms use the image matrix path.
   fill took `157`/`155` ticks versus `165` ticks, with wait `60` versus
   `69`. Thus context quality disables AA coherently in the shader and
   RMR0/EDCLR state, unlike the earlier EDCLR-only work-list patch. `[STATIC][HW]`
-- **Work-buffer-free textured image draw and mask-combine limits
-  `[STATIC][HW]`.** In normal image mode (`ctx+8=0x1F00`) with the image
-  matrix slot at `ctx+0x1401`, selector `66` (`0x270FAA`) draws a source
-  surface into the context target without any work-buffer spans. With
-  both work slots zeroed, a 64x48 target and identity/scale(2,2) image
-  matrices matched the 240x160 source pixels exactly (`MIS=0`); eight
-  consecutive 64x48 textured draws with per-draw matrix upload took
-  `200` ticks (`6.1 ms`, ~1.31 kdraws/s, 4.0 Mpx/s effective coverage:
-  `77` ticks submission, `76` ticks completion wait, remainder matrix
-  and guard overhead). This works for rectangular image quads but does
-  not produce an independent triangle shape. The path-pattern/fill-state
-  two-texture branch in `0x8C26F0B2` (conditional on fill-state `+0x94`
-  bit `0x80`, low bits `2`, and an odd pattern-height/origin difference)
-  was exercised with a second surface descriptor in fill-state `+0x24`.
-  With a 64x64 second surface containing a white triangle on black,
-  the rendered 64x48 result was exactly that second surface (1412 white,
-  1660 black, `3072` non-background; pattern pixels absent); skipping
-  the final image-source branch did not change it. Trying blend mode
-  `0x2004` yielded no non-background pixels for either the normal or
-  skipped branch. Submitting a direct raw `D800` rectangle after that
-  pattern state with the work buffer zeroed produced no pixels in the
-  completed cases, and other direct variants did not complete the
-  work-slot handshake. Therefore a reusable triangular alpha-mask
-  texture multiplied with an independently transformed pattern texture
-  was not established with the verified firmware primitives; the only
-  verified work-buffer-free textured primitive remains the rectangular
-  image draw. No work-buffer-free textured-triangle throughput claim is
-  made. `[STATIC][HW]`
+- **Work-buffer-free textured triangles via image modes `0x1F01`/`0x1F02`
+  `[STATIC][HW]`.** Context parameter `0x1105` (`VG_IMAGE_MODE`) accepts
+  `0x1F00` (normal), `0x1F01` (`VG_DRAW_IMAGE_MULTIPLY`) and `0x1F02`
+  (`VG_DRAW_IMAGE_STENCIL`) and stores the value at `ctx+8`. Static
+  inspection of `0x8C26F0B2` shows distinct image-mode branches:
+  `0x1F01` invokes `0x8C27C998` (with optional `0x8C27CAD0`/`0x8C27CC76`)
+  while `0x1F02` invokes `0x8C27D162` (with optional `0x8C27CAD0`), and
+  `0x8C28B812` loads the active paint via `0x8C28B5F4` whenever image mode
+  is not `0x1F00`. Pattern paint resolves its texture descriptor through
+  the pattern object's `+0x58` owner pointer to `+0x28`; a proper surface
+  object must provide both the object fields and that owner link. In
+  normal image mode (`0x1F00`) selector `66` with the image matrix slot
+  `0x1401` drew the 240x160 RGB565 source into a 64x48 target with both
+  work buffers zeroed, pixel-exact (`MIS=0`); eight 64x48 full-frame
+  textured draws with per-draw matrix upload took `200` ticks (`6.1 ms`,
+  ~1.31 kdraws/s, 4.0 Mpx/s effective coverage; `77` ticks submission,
+  `76` ticks wait).
+  With a 64x64 A8 triangle mask (`format 0x0B`, 8 bpp, negative stride,
+  alpha bytes `0xFF` inside / `0x00` outside; `1144` covered pixels in
+  64x48) and the RGB565 pattern as image source:
+  - `0x1F01` MULTIPLY with image = RGB565 pattern and paint pattern = A8
+    mask produced pixel-exact results: all `1144` inside-mask pixels
+    matched the source pattern and all `1928` outside pixels remained
+    background (no black overdraw; hash `0x5694AE75` with the
+deterministic test pattern). A 64x64 RGB565 white/black mask also multiplied correctly
+    (`1144` pattern pixels inside, `1928` black pixels outside) but A8
+    preserves the destination outside the mask.
+  - `0x1F02` STENCIL with image = A8 mask and paint pattern = RGB565
+    pattern produced the same pixel-exact result (`1144` pattern pixels
+    inside, `1928` background outside, identical hash to the MULTIPLY
+    case). Roles matter: STENCIL with image = RGB565 pattern and paint =
+    A8 mask gave modified interior values (`18` exact pattern matches),
+    and MULTIPLY with image = A8 mask and paint = pattern did not
+    reproduce the pattern.
+  - Independent matrices are available, with compensation: the image
+    matrix `0x1401` transforms the image source and also participates in
+    the pattern-paint transform; the fill-paint matrix `0x1402` composes
+    on top. For MULTIPLY, image matrix diag(2,2) plus fill matrix
+    diag(0.5,0.5) kept the mask at its original `1144` pixels while
+    matching `pat(x>>1,y>>1)` at all `1144` pixels (`P2=1144`); image
+    selector-25 translate `(4,2)` plus fill translate `(-4,-2)` kept the
+    mask fixed and matched `pat(x-4,y-2)` at all `1144` pixels. For
+    STENCIL, image identity plus fill diag(2,2) kept the mask at `1144`
+    pixels while scaling the pattern (`P2=1144`); image diag(2,2) plus
+    identity fill gave `1412` covered pixels with `pat(x>>1,y>>1)`
+    matching all of them. Both matrices therefore provide independent
+    pattern and mask geometry once compensated.
+  - `VG_BLEND_DST_IN = 0x2004` and `VG_BLEND_MULTIPLY = 0x2005` are
+    generic blend modes, distinct from image-paint multiplication;
+    testing `0x2004` does not exercise the `0x1105 = 0x1F01` path.
+  - Stock-side throughput on 32 work-buffer-free textured triangle draws
+    (`4` frames x `8` independent mask/pattern scale transform pairs) at
+    64x48 was `931` ticks (`28.41 ms`, ~`1.13 ktri/s`), with `427` ticks
+    submission (`~13.3` ticks/draw) and `504` ticks completion wait
+    (`~15.8` ticks/draw). Isolated draws and the independent-transform
+    cases above were pixel-exact; the benchmark workload itself overlapped
+    draws without clearing between them, so its final hash reflects
+    accumulated coverage rather than serving as the pixel check. The
+    work-buffer-free path removes CPU span generation and the vector
+    stage, but per-draw image state/build plus the selector-66 S3 wait
+    dominate, so stock throughput is close to the earlier patterned-path
+    triangle baseline (~`1.07 ktri/s`) rather than an order-of-magnitude
+    gain. Masked-interrupt clock-profile scaling was not measured for
+    this path because selector `66` uses the internal `0x8C26DC94` S4
+    event wait, which requires the ISR; no work-buffer-free clock-profile
+    claim is made.
+  - Hardware support for simultaneous TX0/TX1 sampling in a custom
+    persistent pixel shader is not disproven: `RMR0` exposes independent
+    TX0/TX1 enables, the shader ISA has texture inputs `T0..T3` and
+    multiply/MAC operations, and the firmware's `0x1F01`/`0x1F02` stages
+    generate combined image+paint programs. A hand-built persistent
+    pixel shader was not verified; that remains an implementation avenue
+    rather than a known hardware limitation. `[STATIC][HW]`
 
 ## 6. Capability summary `[STATIC][SDK][DOC]`
 
@@ -2206,11 +2251,11 @@ programmability is the internal generated pixel/vertex program pair.
 |---|---|---|
 | Path fill/stroke | Geometry builders, 64-bit vertex/path programs, stroke/fill coordinate records, coverage shaders | present `[STATIC][SDK]`; OpenVG requires it `[DOC]`; fill mode `2` exercised on hardware `[HW]` |
 | Polygons / triangle-like primitives | CPU-side whole-path builder `0x8C27AAC8` (estimator `0x8C27AA64`) with chunked fallback `0x8C27AD6C`/`0x8C27B1E6` (`0x8C27ACD0`/`0x8C27B198`), plus path shader stages `0x8C27C07E`/`0x8C27C87C`/`0x8C27C8DC`; selector `50` draws path objects as fill (`0x8C281912`) or stroke (`0x8C281C64`) | polygons are represented as path objects; compound triangle path fill exercised on hardware with error `0x1002` on large batches `[STATIC][HW]` |
-| Image draw/blit | `0x8C26E3AA`, surface descriptors, image draw/transform builders, RGAH `bitBlt`/`drawImage` equivalents | present `[STATIC][SDK]` |
+| Image draw/blit | `0x8C26E3AA`, surface descriptors, image draw/transform builders, RGAH `bitBlt`/`drawImage` equivalents; image modes `0x1F00/0x1F01/0x1F02` | present `[STATIC][SDK]`; normal draw and A8-mask multiply/stencil textured triangles pixel-exact `[HW]` |
 | Affine transform | 3x3 float matrix register packets (`0x30F0/...`), `0x8C26E3AA` scale/rotate mode words | present `[STATIC][SDK]` |
 | Projective transform | RGAH `RGAH_projective` and `vshader_rect_projective`; DY800 matrix/vertex-program machinery supports 3x3 matrix writes in image mode `0x1401`, and normal image draw `0x270FAA` contains a projective corner-denominator check before list building | present for single-image quads at input/transform level `[SDK][STATIC]`; selector-66 projective output matches pixel-centre inverse homography except boundary AA pixels `[HW]`; path pattern paint is affine-only through firmware matrices, and raw 3-word UVPERSENB path-fill injection is not yet verified `[STATIC][HW]` |
 | Alpha blending / compositing | `A00300F0` color/alpha packet; many blend/composite generators; RGAH blending modes; OpenVG compositing | present; exact blend equations not decoded `[STATIC][SDK]` |
-| Alpha mask | `0x8C278CB2` accepts 1/2/4/8-bit mask depth; `E7EA` expands bit masks; surface formats `0x6/0xA/0xB..0xE` accepted on mask path | planar alpha mask `[STATIC]` |
+| Alpha mask | `0x8C278CB2` accepts 1/2/4/8-bit mask depth; `E7EA` expands bit masks; surface formats `0x6/0xA/0xB..0xE` accepted on mask path; A8 (`0x0B`, 8 bpp) pattern surface works with `VG_DRAW_IMAGE_MULTIPLY`/`STENCIL` | planar alpha mask `[STATIC]`; work-buffer-free A8-masked textured triangles pixel-exact `[HW]` |
 | Gradients/LUT paints | `A0FF2000` uploads 256 words from four byte arrays or 32-bit words; RGAH gradient-mask samples | present at data path level `[STATIC]` |
 | Antialiasing | `0x8C27C8DC`/`0x8C27E21C`/`0x8C27E504`/`0x8C27E8CE` coverage/AA stage words; SDK `pshader_antialiase` `0xC0A08820`; `VAD_EDCLR.AAENB=1` at init; RGAH quality enums | present `[STATIC][SDK]`; context rendering quality `0x1200/0x1201` gives hard-edged non-AA output, `0x1202` gives AA (ED=1, blended edges); raw `EDCLR=0` patch alone blanks coverage `[HW]` |
 | Image filtering | 2D `0x8C27E21C` and separable `0x8C27E504` convolution programs with kernel-table upload `A0002000` through `0x27037C` | present `[STATIC]` |
