@@ -457,7 +457,7 @@ count; where a variable count is used, the header base is given.
 | `A0030228`, `A0030328`, `A0030244`, `A0030344` | 4 each | DY800 transform packets (two matrices/offsets) in `0x8C26E3AA` scale/rotate modes | `[STATIC]` |
 | `A0050200` | 6 | SDK final `set_src`/`set_mask` draw packet | `[SDK]` |
 | `A0060200`, `A0060300` | 7 | DY800 final draw packet; selector `param_4` adds `0x100`; fields: `{desc+0x1C, desc+0x14, desc+0x04, mode_word, ((w-1)<<16)\|(h-1), (x<<16)\|y, param_9}` | `[STATIC]` |
-| `A001080C` | 2 | two-float render scale/translate packet (`0x8C26F012`) | `[STATIC][SDK]` |
+| `A001080C` | 2 | writes two raw IEEE-754 floats to `US0R0` (`0x2080C`) and `VS0R0` (`0x20810`): TX0 fractional coordinate offsets applied after the linear transform; floor-sampled (`texel = floor(linear_columns * local_xy + offset)`); defaults `0.5f/0.5f`; TX0 only | `[STATIC][SDK][HW]` |
 | `A002080C` | 3 | SDK render second coordinate packet | `[SDK]` |
 | `A0010818`, `A0020800` | 2 / 3 | DY800-only transform/state packets in `0x8C26F0B2` | `[STATIC]` |
 | `A0xx9000`, `A0xx8000` | variable | main program upload pair; `0x8C26EADE` emits `0x9000` first and `0x8000` second. SDK `__$set_program` emits `0x8000` then `0x9000` | `[STATIC][SDK]` |
@@ -2223,29 +2223,48 @@ geometric transforms use the image matrix path.
     was a selector-66 per-draw sequence, so its rasterization used
     work-slot spans (the reported submission/wait split still measures
     that selector-66 path, not a work-buffer-free path).
-  - A corrected direct-rectangle retest initialized TX0 with the verified
-    simple-image sequence (`0x8C27021C` calling `0x8C26E3AA` with the
-    source descriptor, source rectangle and identity `{1,0}/{0,1}`
-    vectors) and then re-uploaded the captured `0x1F01` image shader
-    before raw `D800` (`0x08008022`) with mode-pair overrides. With
-    `RMR0=0x80001111` (the earlier `0x80001110` plus bit `0x1`) the
-    direct-rectangle output **did vary across the mask** instead of
-    returning one constant source texel: `(32,24)` returned `0x629C` and
-    `(20,20)` returned `0x22B8`, matching pattern samples at `(27,18)`
-    and `(15,14)` respectively (a `(-5,-6)` lookup shift); coverage was
-    `PX=0x454` with `MIS=0x654` on 96x72, not pixel-exact. `0x80001101`
-    (without DRENB `0x10`) produced a full-bbox rectangle
-    (`PX=0x94E`, `MIS=0x951`), while `0x80001110` (without TX0 bit
-    `0x1`) still returned a constant texel `0x72C4` at both points.
-    Thus bit `0x1` participates in TX0 variation (consistent with the
-    SDK TX0-enable mask), and the direct-rectangle primitive does
-    generate TX0 coordinates; the earlier constant-sample conclusion
-    was an artifact of omitting TX0 enable `0x1`. The remaining
-    discrepancy is a coordinate-origin/offset issue (observed `(-5,-6)`
-    lookup shift), not proof that work-buffer-free textured rectangles
-    are impossible. A pixel-exact work-buffer-free textured-triangle
-    path is not yet established and needs correction of that lookup
-    origin/offset. `[STATIC][HW]`
+  - **Direct work-buffer-free textured triangles** `[STATIC][HW]`.
+    A raw `D8000000` rectangle renders an A8-masked, RGB565-textured
+    image without work-buffer spans when the pixel state is set to
+    `RMR0=0x80121111`, `ESR0=0x1818`, `ESR1=0x001C`; the selector-66
+    reference state `RMR0=0x80121151` has `WRENB` (`0x40`) set and raw
+    `D800` draws nothing under that bit. Coordinate setup uses the
+    DY800 `0x8C26E3AA` source/mask packet emitter with rectangle-local
+    coordinates, a one-pixel mask rectangle margin, and the mask
+    rectangle origin at the bbox origin; the captured `0x1F01` image
+    program is re-uploaded before the raw `D800`. The pattern matrix
+    (`0x1401`) and independent fill-paint/mask matrix (`0x1402`) drive
+    TX0 and TX1 respectively. TX0 receives two raw IEEE-754 fractional
+    offsets via `A001080C` (`US0R0=0x2080C`, `VS0R0=0x20810`); the
+    offsets are applied after the linear coordinate transform and are
+    floor-sampled (`texel = floor(linear_columns * local_xy + offset)`).
+    Hardware defaults read back as `US0R0=VS0R0=0.5f` and
+    `RWSR0=1.0f`; `US0R0` shifts U, `VS0R0` shifts V, and the offsets
+    affect TX0 only (the TX1 mask is unaffected). Adding the linear map
+    of the rectangle-local origin to the translation in `A001080C`
+    reproduces screen-space affine sampling exactly. With a
+    screen-space identity A8 (`0x0B`, 8 bpp) triangle mask and an
+    RGB565 source, rotation, shear, scale, translation and combined
+    affine TX0 transforms are pixel-exact across a 96x72 target (all
+    6912 pixels), and the work buffers remain zero before and after the
+    draw. Non-identity affine mask transforms are not pixel-exact
+    through this path because TX1 has no fractional offset register;
+    the mask remains a linear-only transform while TX0 can carry a
+    fractional offset. Direct draws complete through a fresh S3 event
+    bit after a FIFO zero fence; `US0R0/VS0R0` and the
+    EDCLR/mode/shader state restore to their pre-test values. On the
+    same identity-mask affine-texture workload, pixel-identical to
+    selector 66, direct raw submission took about `0.63 ms/triangle`
+    (2.56 ms for 4, 5.07 ms for 8, 10.10 ms for 16 triangles,
+    ~1.6 ktri/s) versus about `2.57-2.60 ms/triangle` (10.41 ms/4,
+    20.60 ms/8, 41.14 ms/16, ~0.39 ktri/s) for serialized selector-66
+    draws, about `4.1x` faster. A8 triangle-mask generation plus cache
+    clean/upload costs about `3.76 ms/mask`; including that work for
+    every triangle gives about `4.34 ms/triangle` direct versus
+    `6.34 ms/triangle` selector 66 (about `1.46x`). Direct batches are
+    submitted in credit-sized chunks (about 101 FIFO words per triangle
+    with the 27-word captured program, four triangles per `0x1B7`
+    credit grant) with an S3 fence between chunks. `[STATIC][HW]`
   - Hardware support for simultaneous TX0/TX1 sampling in a custom
     persistent pixel shader is not disproven: `RMR0` exposes independent
     TX0/TX1 enables, the shader ISA has texture inputs `T0..T3` and

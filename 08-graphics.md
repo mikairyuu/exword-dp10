@@ -972,15 +972,24 @@ with zero mismatches.
   controllable after compensation), but they use work-slot edge-buffer
   coverage (`NZ=0x120`, `MAXE=2` after a pre-zeroed reference draw), so
   they are not work-buffer-free. A `931`-tick 32-draw stock measurement
-  (~1.13 ktri/s) was therefore still on the work-buffer path. A
-  corrected direct-rectangle retest using the verified
-  `0x8C27021C`/`0x8C26E3AA` source coordinate initialization and
-  `RMR0=0x80001111` (TX0 bit `0x1`, not DRENB `0x10` alone) produced
-  varying TX0 samples, confirming the direct-rectangle primitive does
-  generate texture coordinates; however the result had a `(-5,-6)`
-  lookup shift and was not pixel-exact (`MIS=0x654`, `PX=0x454`).
-  Work-buffer-free textured triangles are therefore still unverified
-  pending correction of that coordinate offset, not ruled out.
+  (~1.13 ktri/s) was therefore still on the work-buffer path.
+  A raw `D8000000` rectangle is work-buffer-free for textured
+  triangles when the pixel state omits `WRENB` (`RMR0=0x80121111`,
+  `ESR0=0x1818`, `ESR1=0x001C`), uses `0x8C26E3AA` source/mask
+  coordinate setup with rectangle-local coordinates and a one-pixel
+  mask margin, re-uploads the captured `0x1F01` image program, and
+  supplies TX0 fractional offsets through `A001080C` (`US0R0`/`VS0R0`,
+  applied after the linear transform and floor-sampled, defaults
+  `0.5f/0.5f`; TX1 is unaffected). Identity A8 triangle mask plus
+  arbitrary affine RGB565 TX0 transforms (rotation, shear, scale,
+  translation and combinations) are pixel-exact with both work buffers
+  zero before and after; non-identity affine mask transforms are not
+  exact because TX1 lacks a fractional offset register. On the same
+  pixel-exact identity-mask affine-texture workload, direct submission
+  took about `0.63 ms/triangle` versus about `2.57 ms/triangle` for
+  serialized selector-66 draws (~4.1x); with per-triangle A8 mask
+  generation and cache clean/upload (~`3.76 ms/mask`) the comparison is
+  about `4.34` versus `6.34 ms/triangle` (~1.46x).
   Generic blend `0x2004` is `DST_IN`, not multiply (`0x2005`), and is
   unrelated to image-paint multiplication.
   Validated IFC/SFC profiles improve the raw path/triangle workload from
