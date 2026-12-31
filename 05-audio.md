@@ -185,18 +185,53 @@ Clock divider selection:
     7-word buffer/config; `0x08000500` 2-word parameter/control;
     `0x08000600` 2-word query (`0x8C069F96`); `0x01000800` 5-word
     play-buffer submission (`0x8C06A0F2`).
-  - DSP1: `0x08100000` 12-word setup (`0x8C06A4F4`); `0x08100100` and
-    `0x08100200` 2-word parameters (`0x8C06A888`/`0x8C06A9E4`);
+  - DSP1: `0x08100000` 12-word setup (`0x8C06A294` / `0x8C06A4F4`);
+    `0x08100100` and `0x08100200` 2-word parameters
+    (`0x8C06A888`/`0x8C06A9E4`);
     `0x08100500` `3N+2`-word table upload (`0x8C06AAC4`);
     `0x08100600` 4-word command (`0x8C06A7CC`); `0x08100700` and
     `0x08100800` 1-word commands (`0x8C06ADD4`/`0x8C06A6EE`);
     `0x08100900` 2-word query (`0x8C06AEE4`); `0x01000800` 5-word
-    play-buffer submission (`0x8C06AF94`).
+    input-buffer submission (`0x8C06AF94`) and output-buffer submission
+    (`0x8C06B07C`), distinguished by their stream tags.
   - The remaining payload fields are task parameters (lengths/shifts,
     rates, buffer addresses, channel/config bits) partially decoded from
     the callers; the initial DSP code load is a separate DMA load of the
     three firmware blobs per DSP, and no custom microcode loader or DSP
     instruction set is exposed by these mailbox commands.
+
+### DSP1 rate commands and buffer routing `[STATIC]`
+
+- The FSI-side clock and the DSP1 rate parameter are set through different
+  paths. `0x8C0170C2` programs the FSI divider through `0x8C0692DC` for
+  engine mode 0 (or the separate mode-9 format branch). In `0x8C0171C0`,
+  nonzero playback modes also call `0x8C06A888` with a rate-table word.
+  That helper sends `[0x08100100, rate_word << 8]` to DSP1 without writing
+  the FSI divider. For example, code 2 sends `0x40000 << 8` (16 kHz table
+  entry), and code 5 sends `0x80000 << 8` (32 kHz table entry). This
+  separates the controls at the firmware interface; neither the rate
+  conversion behavior nor support for an arbitrary input rate is established.
+- After DSP1 setup, `0x8C0171C0` also calls `0x8C06A7CC(0x80000)` and
+  `0x8C06A9E4(0x30)`. They send `[0x08100600, 0x10000, 0x08000000, 0]`
+  and `[0x08100200, 0x3000]`, respectively. Their signal-processing
+  semantics are not established. The `0x08100500` table is sent by
+  playback mode 4 using four 12-byte records at `0x8C177348`; it is not
+  used in the ordinary mode-0 RAM PCM path. The caller and record packing
+  alone do not establish that this table describes mixer voices or gains.
+- DSP1 input and output submissions both use the five-word `0x01000800`
+  command. Word 1 is the DSP-assigned tag (`context 1 + 0x48` for input,
+  `+0x4C` for output). Words 2–4 are `ptr & 0x1FFFFF00`, `ptr << 8`, and
+  `word_count << 8`. The DSP1 completion handler at `0x8C06878A` learns
+  the two tags from the `0x08108000` setup response. For `0x01008900`
+  completions it matches the input tag to advance the staging ring, or
+  the output tag to complete a capture/output descriptor. Mode 9 uses an
+  alternate output-completion branch.
+- `0x8C06B71A(1)` can submit a staged input slot to DSP1; argument `0`
+  uses DSP0. These selectors **share the staging slots and commit index**.
+  Further, `0x8C06B398` can immediately call `0x8C06B71A(0)` when refilling
+  a slot whose prior state was `5`. The driver does not expose independent
+  streaming queues for the two DSPs. A successful command or completion
+  does not establish simultaneous PCM mixing at the FSI output.
 
 ### SPU2 active register state and DSP progress `[HW]`
 
@@ -807,6 +842,17 @@ do {
   `M+0x00/M+0x04` before exhausting an 8 KiB repeating source keeps the source
   read-only and stable; checksum was unchanged across all rate and
   concurrent runs.
+- In a separate 16 kHz mode-0 run without a refill pump, the DSP1
+  context word after `0x1000` TMU ticks was `0x00200001`: bit 26 was clear,
+  so helpers requiring a configured DSP1 context could not submit a rate or
+  buffer command at that point. Normal teardown returned the audio clocks
+  and contexts to the parked state. Re-running the stock mode-0 DSP1
+  setup tuple with route 2 changed the context word from `0x00200001` to
+  `0x04300001`. A subsequent `0x08100100` command using the 16 kHz table
+  word produced a DSP1 status/event of `0x08108100`; `FCLKACR` read
+  `0x57` before and after. The same window did not report a new PCM
+  completion. This establishes independent rate-command acknowledgment at a
+  fixed audio-clock setting, not rate conversion or mixing.
 - **Rate sweep.** All six rate codes 2..7 started with `RC=0` and streamed
   with no short/partial slot copies (`SHORT=0`) and no observed both-slots-free
   ring state. Over 0x1000 timer ticks (~0.125 s) the queued byte deltas were:
