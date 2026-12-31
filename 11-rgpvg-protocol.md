@@ -1964,6 +1964,58 @@ geometric transforms use the image matrix path.
   12-triangle pattern-filled path reaches about 2.4-2.9 Mpx/s; separate
   pattern draws with per-triangle matrices cost about 0.70 ms/draw at
   both sizes. `[HW]`
+- **Pipeline busy status, profiling and throughput ceiling
+  `[STATIC][HW]`.** `FE604008` (`VG_SSTSR`) has separate SDK-defined
+  bits `STF=0x01`, `VAD_BSY=0x02`, `GPM_BSY=0x04`, `W0BSY=0x10` and
+  `W1BSY=0x20`. Hardware reads returned `0x04` at idle and after
+  completion, `0x06` (`VAD_BSY|GPM_BSY`) while work-slot geometry
+  processing was pending, and `0x14` (`W0BSY|GPM_BSY`) immediately after
+  a public path submission while slot 0 pixel processing was still
+  finishing; slot 1 was not observed busy. Thus bit 1 tracks vector/edge
+  processing, bit 4/5 track work-slot occupancy, bit 2 is set in both
+  idle and active states, and bit 0 was never set. `FE602200`
+  (`VG_VAD_DEB0R`) read `1`, matching `VAD_CNTENB3` enabled; no associated
+  counter readback register address is established. Direct warm direct-list
+  stage timing at `160x120` was about 13 `32.768 kHz` ticks
+  (`~0.40 ms`) for lock/lookup/estimate/allocation/list-build/execute/
+  paint-callback/state-build combined (state build and callback dominate),
+  with subsequent S3 completion about 30 ticks (`~0.9 ms`); a one-time
+  cold-start wait was much larger. Pixel fill throughput is approximately
+  5.9 Mpx/s at `160x120` and 6.8-7.1 Mpx/s at `240x160`, so a full
+  `160x120` frame costs about 3.2 ms and a full `240x160` frame about
+  5.4-6.5 ms regardless of triangle count. A batched 12-triangle pattern
+  path reaches about 2.4-2.9 effective covered Mpx/s; separate pattern
+  draws with independent matrices cost about 0.69-0.71 ms/draw
+  (`~1.4 ktri/s`). In the same workload an uncached-P3 CPU fixed-point
+  rasterizer reached about 1.09-1.10 Mpx/s, so the GPU path is roughly
+  5.4x faster on full-screen fills while the per-primitive fixed CPU/
+  firmware submission and synchronization cost dominates small-triangle
+  workloads. `[HW]`
+- **Rendering-control and edge-buffer findings `[STATIC][HW][DOC]`.**
+  `FE60208C` (`VAD_EDCLR`) read `1` (`AAENB`) and
+  `FE602088` (`VAD_ESCLR`) read `6` (`WCLENB|ADDR_TILING`). Directly
+  writing `VAD_EDCLR=0` did not measurably reduce warm benchmark time or
+  change pixels, and the retained/display-list path reprograms the same
+  state; no AA-off throughput gain is established. `FE6020FC`
+  (`VAD_MAXECNTR`), `FE6020F8` (`VAD_MAXECNTSR`), `FE60207C`
+  (`VAD_WSTR`) and `FE602078` (`VAD_WBAR`) were observed at runtime:
+  `MAXECNTSR=0x1C` (28 edges), `WSTR=0x40` (64 bytes per scanline,
+  matching `align_up(8+2*28,64)`), `WBAR` at `0x11084000`/`0x11092000`
+  across work slots, and `MAXECNTR` low-12 counts such as `4/0xC` on
+  successful small paths and `0x3EE/0x351/0x400` (1006/849/1024) with bit
+  31 set on failures. This matches US9672643/JP2013015952A's scanline
+  edge-buffer model: `align_up(8+2*E,64)` per scanline, work-buffer bands
+  sized by the `0x3800` budget, and intermediate storage/multiple bands
+  for antialiasing. The firmware's `N<=444`/aligned `sz<=0x380` guard is
+  a 16-scanline band budget check, not the 12-bit hardware
+  `MAXECNT=0xFFF` limit; overflowing submissions report hardware count
+  values well below 4095. No public mechanism was established for
+  injecting CPU-generated edge records directly into the pixel stage, and
+  horizontal subdivision reduces buffer pressure but not the dominant
+  per-submission CPU/state/synchronization cost. `VAD_SYNCWC`,
+  `VAD_SYNCVF` and `VAD_JUMP` exist in the RZA1H SDK header but no
+  extracted driver path emits them; display-list chaining/hardware
+  dependency use remains unverified. `[HW]`
 
 ## 6. Capability summary `[STATIC][SDK][DOC]`
 
@@ -1980,7 +2032,7 @@ programmability is the internal generated pixel/vertex program pair.
 | Alpha blending / compositing | `A00300F0` color/alpha packet; many blend/composite generators; RGAH blending modes; OpenVG compositing | present; exact blend equations not decoded `[STATIC][SDK]` |
 | Alpha mask | `0x8C278CB2` accepts 1/2/4/8-bit mask depth; `E7EA` expands bit masks; surface formats `0x6/0xA/0xB..0xE` accepted on mask path | planar alpha mask `[STATIC]` |
 | Gradients/LUT paints | `A0FF2000` uploads 256 words from four byte arrays or 32-bit words; RGAH gradient-mask samples | present at data path level `[STATIC]` |
-| Antialiasing | `0x8C27C8DC`/`0x8C27E21C`/`0x8C27E504`/`0x8C27E8CE` coverage/AA stage words; SDK `pshader_antialiase` `0xC0A08820`; RGAH quality enums | present `[STATIC][SDK]` |
+| Antialiasing | `0x8C27C8DC`/`0x8C27E21C`/`0x8C27E504`/`0x8C27E8CE` coverage/AA stage words; SDK `pshader_antialiase` `0xC0A08820`; `VAD_EDCLR.AAENB=1` at init; RGAH quality enums | present `[STATIC][SDK]`; clearing `EDCLR.AAENB` did not alter warm throughput/pixels `[HW]` |
 | Image filtering | 2D `0x8C27E21C` and separable `0x8C27E504` convolution programs with kernel-table upload `A0002000` through `0x27037C` | present `[STATIC]` |
 | Texture addressing | TX0/TX1 register pages with wrap/compare fields; `RTIP_VG_TXCLR0_*` wrap modes `TMU_*`/`TMV_*` | present `[STATIC][SDK]` |
 | Shader and display-list control | Shader programs are generated internally (`pshader`/`vshader` generators) and uploaded with fixed opcodes; internal `VG_GPU_*` strings at `0x8C299BD0..0x8C299E68` cover init/lock/unlock, fill-list and display-list handling (`VG_GPU_COUNT_FILL_LIST`, `VG_GPU_ALLOC_DISPLAY_LIST`, `VG_GPU_SET_FILL_LIST`, `VG_GPU_EXE_DISPLAY_LIST`, `VG_GPU_START_DRAWING`, `VG_GPU_WAIT_DL_READY`, `VG_GPU_GET_RENDERING_RECT`, `VG_GPU_DRAW_RECT`, `VG_GPU_FREE_DISPLAY_LIST`); `VG_EXTENSIONS` at `0x8C299E90` lists `VG_KHR_EGL_image`, `VG_RE_query_resource`, `VG_RE_reset_gpu_resource` | internal generated program pair and display-list control `[STATIC]` |

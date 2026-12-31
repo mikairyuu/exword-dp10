@@ -943,7 +943,13 @@ with zero mismatches.
   confirms pixel-centre sampling (`2x+1`). Pattern paint remains
   affine-only through firmware matrices; the raw 3-word perspective
   TX state path is not yet verified. Details are in
-  `11-rgpvg-protocol.md`.
+  `11-rgpvg-protocol.md`. R-GPVG fill throughput is about 5.9-7.1 Mpx/s
+  (`~3.2 ms` per `160x120` full frame), with per-submission CPU/state and
+  S3 synchronization dominating small-triangle workloads (`~0.7 ms` per
+  independent textured triangle); scanline edge-buffer limits follow the
+  Renesas US9672643/JP2013015952A band model `align_up(8+2*E,64)`, while
+  the firmware `444/508` limits are band guards rather than the 12-bit
+  hardware `MAXECNT` field. Details are in `11-rgpvg-protocol.md`.
 
 ### External BLT/Cmod2A accelerator `[STATIC][HW]`
 
