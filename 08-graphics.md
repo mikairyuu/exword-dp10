@@ -935,12 +935,14 @@ with zero mismatches.
   Renderer is a separate hardware block. Static analysis of the normal
   image-draw path also indicates a single image quad can use a 3x3
   projective transform through image matrix mode `0x1401`; a nonzero
-  third-row matrix completed with fresh `S3` and zero error; projective
-  output changes substantially from identity on hardware, while
-  pixel-exact homography verification remains open. Identity pattern fill
-  is pixel-exact for a small 2-triangle path, and affine pattern
-  transforms through fill-paint matrix `0x1402` are verified; pattern
-  paint remains affine-only through firmware matrices. Details are in
+  third-row matrix completed with fresh `S3` and zero error; selector-66
+  projective output matches the pixel-centre inverse homography except
+  boundary anti-aliasing pixels. Identity pattern fill is pixel-exact
+  for a small 2-triangle path, affine pattern transforms through
+  fill-paint matrix `0x1402` are verified, and selector-22 diag(0.5,0.5)
+  confirms pixel-centre sampling (`2x+1`). Pattern paint remains
+  affine-only through firmware matrices; the raw 3-word perspective
+  TX state path is not yet verified. Details are in
   `11-rgpvg-protocol.md`.
 
 ### External BLT/Cmod2A accelerator `[STATIC][HW]`

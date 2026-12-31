@@ -1923,25 +1923,42 @@ geometric transforms use the image matrix path.
   Selector 22 forces non-image matrices to affine (projective input is
   discarded); image mode `0x1401` preserves the 3x3 form and selector 66
   supports projective image-quad draw (`0x270FAA`/`0x27B400`/`0x27B5BC`
-  with corner-denominator check). Hardware-verified textured-fill facts:
-  identity pattern fill is pixel-exact for a 2-triangle path; selector
-  26 scale(2,2) through `0x1402` matches `source(x>>1,y>>1)`; selector
-  25 translate(20,10) through `0x1402` matches `source(x-20,y-10)` over
-  the covered region; independent per-triangle affine pattern fills
-  work by changing `0x1402` without rebuilding a retained list; the
-  drawn source image is cropped to its transformed rectangle; selector
-  66 affine diag(2,2) matches `source(x>>1,y>>1)` exactly. Selector 66
-  projective mode produces a substantially different image from
-  identity, but pixel-exact inverse-homography verification remains
-  open due to the pixel-centre convention. Pattern-fill projective
-  transforms are blocked by the affine-only paint/path composition;
-  directly overwriting `ctx+0x1EC` and re-running `0x8C28B0B6` with flag
-  `0x80` did not produce the expected projective mapping, so
-  perspective-correct textured path triangles would require a direct
-  shader/TX path. There is no depth/z buffer or per-pixel rejection, no
-  texture LOD/mipmap or image-filter stage in pattern paint (image
-  filtering is the separate convolution path `0x277D30`), and no native
-  per-vertex UV attribute for a single multi-triangle path. `[HW]`
+  with corner-denominator check). Hardware-verified textured-fill facts
+  `[HW]`: identity pattern fill is pixel-exact for a 2-triangle path;
+  selector 26 scale(2,2) through `0x1402` matches
+  `source(x>>1,y>>1)`; selector 25 translate(20,10) through `0x1402`
+  matches `source(x-20,y-10)` over the covered region; selector 22
+  diag(0.5,0.5) through `0x1402` matches source `(2x+1,2y+1)` exactly
+  (pixel-centre sampling); independent per-triangle affine pattern
+  fills work by changing `0x1402` without rebuilding a retained list;
+  the drawn source image is cropped to its transformed rectangle;
+  selector 66 affine diag(2,2) matches `source(x>>1,y>>1)` exactly.
+  Selector 66 projective mode with a nonzero third-row coefficient
+  matches the pixel-centre inverse homography over the frame except
+  boundary anti-aliasing pixels (background exact), confirming
+  perspective-correct single-quad texturing. `0x8C28B0B6` state
+  injection shows the low-level TX coordinate state separates an affine
+  2-word vector path (`flags` bit `0x40` clear) from a 3-word
+  perspective path (`flags` bit `0x40` set); the affines vector path
+  matches bilinear-filtered source coordinates, while the raw 3-word
+  `UVPERSENB` state layout did not produce verified perspective output
+  through path fill (black/incorrect coordinates), so persistent
+  perspective-correct textured **path triangles** remain blocked and
+  require direct TX0/TX1 or shader control. There is no depth/z buffer
+  or per-pixel rejection, no texture LOD/mipmap or image-filter stage
+  in pattern paint (image filtering is the separate convolution path
+  `0x277D30`), and no native per-vertex UV attribute for a single
+  multi-triangle path. `[HW]`
+- **Persistent-state reuse and retained-list geometry `[HW]`.** A
+  retained direct pattern-fill list replays pixel-identically without
+  invoking the per-draw state callback `0x8C28B7A6` or `0x8C26F0B2`
+  after one initial full state upload; the hardware retains the
+  shader/TX state across work-slot completion. Replaying eight frames
+  this way changes total time by only a few ticks relative to the full
+  per-frame state path at small triangle coverage, so state-upload
+  overhead is small compared with geometry/raster cost for tiny
+  triangles; geometry can still be updated by patching retained S16
+  coordinate words.
 - **Measured path-fill throughput `[HW]`.** Flat solid path fills reach
   about 5.9-7.1 Mpx/s at `160x120` and `240x160`; a batched
   12-triangle pattern-filled path reaches about 2.4-2.9 Mpx/s; separate
@@ -1959,7 +1976,7 @@ programmability is the internal generated pixel/vertex program pair.
 | Polygons / triangle-like primitives | CPU-side whole-path builder `0x8C27AAC8` (estimator `0x8C27AA64`) with chunked fallback `0x8C27AD6C`/`0x8C27B1E6` (`0x8C27ACD0`/`0x8C27B198`), plus path shader stages `0x8C27C07E`/`0x8C27C87C`/`0x8C27C8DC`; selector `50` draws path objects as fill (`0x8C281912`) or stroke (`0x8C281C64`) | polygons are represented as path objects; compound triangle path fill exercised on hardware with error `0x1002` on large batches `[STATIC][HW]` |
 | Image draw/blit | `0x8C26E3AA`, surface descriptors, image draw/transform builders, RGAH `bitBlt`/`drawImage` equivalents | present `[STATIC][SDK]` |
 | Affine transform | 3x3 float matrix register packets (`0x30F0/...`), `0x8C26E3AA` scale/rotate mode words | present `[STATIC][SDK]` |
-| Projective transform | RGAH `RGAH_projective` and `vshader_rect_projective`; DY800 matrix/vertex-program machinery supports 3x3 matrix writes in image mode `0x1401`, and normal image draw `0x270FAA` contains a projective corner-denominator check before list building | present for single-image quads at input/transform level `[SDK][STATIC]`; selector-66 projective output changes on hardware but pixel-exact homography verification is still open; path pattern paint is affine-only through firmware matrices `[STATIC][HW]` |
+| Projective transform | RGAH `RGAH_projective` and `vshader_rect_projective`; DY800 matrix/vertex-program machinery supports 3x3 matrix writes in image mode `0x1401`, and normal image draw `0x270FAA` contains a projective corner-denominator check before list building | present for single-image quads at input/transform level `[SDK][STATIC]`; selector-66 projective output matches pixel-centre inverse homography except boundary AA pixels `[HW]`; path pattern paint is affine-only through firmware matrices, and raw 3-word UVPERSENB path-fill injection is not yet verified `[STATIC][HW]` |
 | Alpha blending / compositing | `A00300F0` color/alpha packet; many blend/composite generators; RGAH blending modes; OpenVG compositing | present; exact blend equations not decoded `[STATIC][SDK]` |
 | Alpha mask | `0x8C278CB2` accepts 1/2/4/8-bit mask depth; `E7EA` expands bit masks; surface formats `0x6/0xA/0xB..0xE` accepted on mask path | planar alpha mask `[STATIC]` |
 | Gradients/LUT paints | `A0FF2000` uploads 256 words from four byte arrays or 32-bit words; RGAH gradient-mask samples | present at data path level `[STATIC]` |
