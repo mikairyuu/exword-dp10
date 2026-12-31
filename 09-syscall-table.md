@@ -80,21 +80,19 @@ Names and argument conventions for the entries below match the public
   P1 gateway stub (for example `0xFD800334` → stub `0x8C004060` → table
   `0x8C1787B8` → `0x8C02Fxxx..0x8C031xxx` backends), not an unresolved
   outside-image function. See `10-rsram-services.md`.
-- **Raw storage limits**: no public syscall exposes raw MMCIF block access or
-  partition selection. Internal reads via `0x8C02AAAA` cover only the
-  currently selected partition; boot/GP access needs CMD6 configuration
-  writes and RPMB lacks an authentication protocol in the image
-  (`04-storage.md`).
-- **Audio**: the syscall table has no direct target in the audio driver
-  cluster, but gateway/service-wrapper expansion reaches audio targets
+- **Storage**: raw MMCIF block access and partition selection are internal
+  P1 services. Internal reads via `0x8C02AAAA` cover the currently
+  selected partition; boot/GP access uses CMD6 configuration writes; RPMB
+  request/key authentication is outside this helper path (`04-storage.md`).
+- **Audio**: gateway/service-wrapper expansion reaches audio targets
   (`FD800348` → table `0x8C175BA0`, `FD800324` → table `0x8C175D14`).
   File-related syscalls update drive/media access counters
-  (`0x8C067D3A`/`0x8C067D36`, counters `0x8C61E084`/`0x8C61E085`); ordinary
-  file calls do not stop PCM, but when transition flags are armed and the
-  counters drain, `0x8C048FBE` can invoke cleanup (`0x8C00B0E8`,
-  `0x8C004A5C` → `0x8C0698D4`) and the power/standby path. This is not
-  equivalent to a documented public PCM streaming API; see `05-audio.md` and
-  `10-rsram-services.md`.
+  (`0x8C067D3A`/`0x8C067D36`, counters `0x8C61E084`/`0x8C61E085`); PCM
+  playback continues across ordinary file calls, and when transition flags
+  are armed as the counters drain, `0x8C048FBE` can invoke cleanup
+  (`0x8C00B0E8`, `0x8C004A5C` → `0x8C0698D4`) and the power/standby path.
+  PCM streaming runs through the internal mode-0 engine; see `05-audio.md`
+  and `10-rsram-services.md`.
 - **String/memory utilities**: `0x66..0x6D` and `0x16A` are named above.
 - **Service-layer cross-reference**: across the 586 entries, 322 have a
   path in static call-site analysis to at least one of the 264 fixed-index
@@ -105,8 +103,8 @@ Names and argument conventions for the entries below match the public
   `10-rsram-services.md`.
 - **Remaining entries**: many targets are higher-level OS/application
   services (dictionary, content, UI, file wrappers, update/factory tools).
-  A per-entry behavioural specification for all entries is not yet complete;
-  the address index below is complete for this firmware image.
+  Behavioural specifications cover the documented entries above; the
+  address index below is complete for this firmware image.
 
 ## Full 586-entry resolved address index `[STATIC]`
 

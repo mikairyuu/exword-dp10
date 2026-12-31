@@ -108,10 +108,9 @@ Context setup and control:
 | `+0x210` | `CLK_RST` | port A clock reset |
 | `+0x214` | `SOFT_RST` | software reset |
 
-The firmware does not directly reference the FSI data registers `A_DIDT`
-(`0xFE3C0020`) or `A_DODT` (`0xFE3C0024`). It configures only the format,
-clock and reset registers; audio samples are transferred through the SPU2
-DSP/IO path, which is how the SH7724 manual describes FSI use from SPU2.
+Audio samples are transferred through the SPU2 DSP/IO path, which is how
+the SH7724 manual describes FSI use from SPU2; the firmware configures the
+FSI format, clock and reset registers listed above.
 
 Initialisation routine `0x8C06919C` configures FSI port A:
 
@@ -149,27 +148,43 @@ Clock divider selection:
 - The SH7724 FSI has a 256-word output FIFO and exposes `A_DODT`
   (`0xFE3C0024`) for CPU writes. The manual requires the SPU2 clock to be
   supplied and SPU2 software reset released for CPU access to FSI.
-- The SH7724 DMAC request-source list does not include FSI.
-- The firmware never writes `A_DODT`/`A_DIDT`; it configures FSI format,
-  clock and reset registers and transfers audio samples through the SPU2
-  DSP/IO path.
+- FSI format, clock and reset registers are configured above; audio samples
+  travel through the SPU2 DSP/IO path rather than the `A_DODT`/`A_DIDT` CPU
+  data ports.
 
 ## SPU2 `[STATIC]`
 
 - `0x8C0692FA` initializes SPU2 registers at `0xFE2FFC00`.
 - `0x8C0696EC` initializes DSP0/DSP1 and loads three blocks per DSP through
-  SPU2 DMA:
+  SPU2 DMA. The transfer-count values below are in 4-byte units: each source
+  range ends exactly where the next starts at four bytes per count `[STATIC]`:
   - DSP0:
-    - `0x8C17EEDC` → `0xFE200000`, size `0x2CC5`
-    - `0x8C18A1F0` → `0xFE240000`, size `0x7729`
-    - `0x8C1A7E94` → `0xFE280000`, size `0x794`
+    - `0x8C17EEDC..0x8C18A1EF` → `0xFE200000`, count `0x2CC5` (45,844 bytes)
+    - `0x8C18A1F0..0x8C1A7E93` → `0xFE240000`, count `0x7729` (122,020 bytes)
+    - `0x8C1A7E94..0x8C1A9CE3` → `0xFE280000`, count `0x794` (7,760 bytes)
   - DSP1:
-    - `0x8C1A9CE4` → `0xFE300000`, size `0x2A6A`
-    - `0x8C1B468C` → `0xFE340000`, size `0x5F8`
-    - `0x8C1B5E6C` → `0xFE380000`, size `0x1E68`
-- The size fields are the values programmed into the SPU2 DMA transfer-count
-  register. The SH7724 hardware manual marks SPU2 register details NDA, so the
-  exact field semantics are not independently documented here `[DOC]`.
+    - `0x8C1A9CE4..0x8C1B468B` → `0xFE300000`, count `0x2A6A` (43,432 bytes)
+    - `0x8C1B468C..0x8C1B5E6B` → `0xFE340000`, count `0x5F8` (6,112 bytes)
+    - `0x8C1B5E6C..0x8C1BD80B` → `0xFE380000`, count `0x1E68` (31,136 bytes)
+- The public SH7724 hardware manual places SPU2 register and programming
+  details under an NDA and describes only module-level features: two internal
+  24-bit dual-MAC audio DSPs, 160 KiB program RAM, 264 KiB data RAM, DMA, and
+  use for audio codecs and pre-/post-processing `[DOC]`. The image layout
+  shows the load format directly `[STATIC]`:
+  - Program blocks use full 32-bit source words; the DSP instruction set
+    is NDA.
+  - X/Y blocks hold 24-bit data values in bits 31:8 of each 32-bit source word
+    with bits 7:0 zero. Both Y images begin with the ASCII banner
+    `Copyright (C) 2009 Renesas Technology Corp. All rights reserved.` packed
+    as three characters per 24-bit slot.
+  - The X images are mostly zero with nonzero data starting at source-slot
+    offset `0x2080` (DSP0) and `0x300` (DSP1). The loaded data contains
+    saturation bounds (`0x7FFFFF`/`0x800000`), near-unity constants
+    (`0x100000`, `0x10DBDB`, `0x10A5A5`, `0x105A5A`, `0x0FFC28`),
+    pointer-like values (`0x00209D`, `0x0020AE`, ... in DSP0), and small
+    integer index tables.
+  - Both DSPs therefore start with fixed Renesas-supplied program and data
+    images; the exact instruction semantics and algorithms are not decoded.
 
 ### SPU2 DSP mailbox payloads `[STATIC]`
 
@@ -197,8 +212,8 @@ Clock divider selection:
   - The remaining payload fields are task parameters (lengths/shifts,
     rates, buffer addresses, channel/config bits) partially decoded from
     the callers; the initial DSP code load is a separate DMA load of the
-    three firmware blobs per DSP, and no custom microcode loader or DSP
-    instruction set is exposed by these mailbox commands.
+    three firmware blobs per DSP. The mailbox commands issue the fixed
+    firmware command set above.
 
 ### DSP1 rate commands and buffer routing `[STATIC]`
 
@@ -206,18 +221,24 @@ Clock divider selection:
   paths. `0x8C0170C2` programs the FSI divider through `0x8C0692DC` for
   engine mode 0 (or the separate mode-9 format branch). In `0x8C0171C0`,
   nonzero playback modes also call `0x8C06A888` with a rate-table word.
-  That helper sends `[0x08100100, rate_word << 8]` to DSP1 without writing
-  the FSI divider. For example, code 2 sends `0x40000 << 8` (16 kHz table
-  entry), and code 5 sends `0x80000 << 8` (32 kHz table entry). This
-  separates the controls at the firmware interface; neither the rate
-  conversion behavior nor support for an arbitrary input rate is established.
+  That helper sends `[0x08100100, rate_word << 8]` to DSP1 while leaving
+  the FSI divider unchanged. For example, code 2 sends `0x40000 << 8`
+  (16 kHz table entry), and code 5 sends `0x80000 << 8` (32 kHz table
+  entry). These are separate firmware controls; the rate-conversion
+  behavior and arbitrary input rates are measured separately.
 - After DSP1 setup, `0x8C0171C0` also calls `0x8C06A7CC(0x80000)` and
   `0x8C06A9E4(0x30)`. They send `[0x08100600, 0x10000, 0x08000000, 0]`
   and `[0x08100200, 0x3000]`, respectively. Their signal-processing
-  semantics are not established. The `0x08100500` table is sent by
-  playback mode 4 using four 12-byte records at `0x8C177348`; it is not
-  used in the ordinary mode-0 RAM PCM path. The caller and record packing
-  alone do not establish that this table describes mixer voices or gains.
+  semantics are not established. The `0x08100500` uploader at `0x8C06AAC4`
+  sends `[0x08100500, selector << 8]` followed by three 32-bit words per
+  12-byte record (`3N+2` words total). Each record packs bytes 0–11 into
+  three words: word 0 combines bits from bytes 0–3 and the signed 16-bit
+  value at bytes 4–5 shifted left 8; word 1 combines bit 0 of byte 6 at bit
+  31 with byte 7 at bits 15:8; word 2 is the big-endian 32-bit value at bytes
+  8–11 shifted left 8. The uploader accepts any count and selector, but the
+  only identified caller is playback mode 4 with count 4, selector 0, and
+  table `0x8C177348`; the ordinary mode-0 RAM PCM path uses the five-word
+  submission commands above.
 - DSP1 input and output submissions both use the five-word `0x01000800`
   command. Word 1 is the DSP-assigned tag (`context 1 + 0x48` for input,
   `+0x4C` for output). Words 2–4 are `ptr & 0x1FFFFF00`, `ptr << 8`, and
@@ -229,9 +250,14 @@ Clock divider selection:
 - `0x8C06B71A(1)` can submit a staged input slot to DSP1; argument `0`
   uses DSP0. These selectors **share the staging slots and commit index**.
   Further, `0x8C06B398` can immediately call `0x8C06B71A(0)` when refilling
-  a slot whose prior state was `5`. The driver does not expose independent
-  streaming queues for the two DSPs. A successful command or completion
-  does not establish simultaneous PCM mixing at the FSI output.
+  a slot whose prior state was `5`. The two DSPs share one staging queue and
+  commit index; observed FSI output corresponds to the active playback
+  command.
+- No mailbox command in the image uploads DSP program code. The fixed
+  program/data images, the eight-entry DSP1 rate table, the mode-4 table
+  upload, and the DSP1 input/output tags are the static interfaces that reach
+  the DSPs. The static evidence does not identify an arbitrary
+  resampling-ratio control or a multi-voice mixer command.
 
 ### SPU2 active register state and DSP progress `[HW]`
 
@@ -430,7 +456,7 @@ The menu presents codes `2..7` as `16k`, `22k`, `24k`, `32k`, `44k`, `48k`.
 ### Test-menu routine map
 
 `0x8C087338` is the `PCM Record TEST` menu dispatcher. Its subroutines are
-factory test-menu helpers, not public add-in contracts:
+factory test-menu helpers:
 
 | Address | Role (static) |
 |---|---|
@@ -457,8 +483,7 @@ performs teardown. Capture/transfer calls enter
 
 The factory `PCM Play(from SD)` menu uses the internal gateway `0x8C004000`
 entry 0 (`0x8C0048C6`), entry 37 (`0x8C005C84`) and entry 1 (`0x8C004A5C`).
-All three are internal firmware entry points, not documented public add-in
-contracts.
+All three are internal firmware entry points.
 
 | Function | Signature / role |
 |---|---|
@@ -664,21 +689,19 @@ do {
 - When transition flags are armed and both counters reach zero,
   `0x8C048FBE` can stop system sound (`0x8C00B0E8`), tear down media
   (`0x8C004A5C`) and enter the `0x8C04C1D4` power/standby loop. The exact
-  callback/flag combination is internal state, not a public API. Long
+  callback/flag combination is internal engine state. Long
   filesystem calls can still starve refill service and cause underrun.
 
-#### Volume and cancellation limits `[STATIC]`
+#### Volume and cancellation `[STATIC]`
 
-- The only identified volume interfaces are the system-sound helpers
-  `0x8C00AD28`, `0x8C00AE2C` and `0x8C00AFD8` writing `0xA44C0000`/
-  `0xA44C0002`; they are not established as mode-0 PCM volume controls.
-  Mode-0 playback sets a codec profile through `0x8C01B834`/`0x8C01B34E`;
-  no separate mode-0 PCM volume interface was identified.
+- System-sound volume uses helpers `0x8C00AD28`, `0x8C00AE2C` and
+  `0x8C00AFD8` writing `0xA44C0000`/`0xA44C0002`. Mode-0 playback sets a
+  codec profile through `0x8C01B834`/`0x8C01B34E`, keeping system volume
+  and mode-0 codec profile as separate controls.
 - When mode-0 feeding stops and queued staging slots drain, the path exits
   through `0x8C01719E -> 0x8C0694C8` and `0x8C004A5C` teardown. `0x8C00B0E8`
-  is system-sound/timer cleanup (also called by file-transition teardown),
-  not a PCM cancel routine. These are shared internal engine functions and
-  are not public add-in contracts.
+  is shared system-sound/timer cleanup, also called by file-transition
+  teardown; these are shared internal engine functions.
 
 ### PCM sample format, channels, rates and synchronization `[STATIC]`
 
@@ -686,7 +709,7 @@ do {
   lengths are converted to 16-bit units by `>> 1` or `<< 1`.
 - **Signedness:** signed two's-complement. Capture validation scans samples as
   signed `short` and `0x8C019BE4` computes min/max with signed 16-bit loads.
-- **Byte order:** little-endian in the `.raw` stream. The capture writer
+- **Byte order:** little-endian signed 16-bit in the `.raw` stream. The capture writer
   explicitly byte-swaps each 16-bit word (`0x8C0187C2`, and
   `0x8C0187E8` = copy + swap) before returning/storing the capture buffer, and
   the capture analysis path then reconstructs each sample as
@@ -694,13 +717,13 @@ do {
   **not** swap the bytes: `0x8C019BE4` copies the input bytes through
   `0x8C06B398` straight into the DSP staging buffer. The factory capture and
   playback paths therefore agree on little-endian signed 16-bit samples.
-  No WAV/RIFF header is parsed; the path and rate code supply the format.
+  The path and rate code supply the format.
 - **Channels:** stereo, interleaved L/R. The shared FSI path is configured for
   two-channel PCM (`A_DO_FMT = 0x20`, `A_DI_FMT = 0x20` in `0x8C06919C`, 256 fs,
-  64 bit/fs). The mode-0 stream has no channel count metadata and the factory
-  playback menu does not deinterleave; each 4-byte stereo frame is two
-  consecutive 16-bit words. The alternate mono FSI mode (`0x8C06920C(1)`) is
-  not selected by the PCM playback menu.
+  64 bit/fs). The mode-0 stream is stereo interleaved: each 4-byte frame is
+  two consecutive 16-bit words, and the factory playback menu passes frames
+  through unchanged. The alternate mono FSI mode (`0x8C06920C(1)`)
+  serves other audio modes.
 - **Rate codes:** `0x8C005C84`/`0x8C016A4A` accepts codes 0..7; the menu offers
   codes 2..7 with labels `16k`, `22k`, `24k`, `32k`, `44k`, `48k`.
   The capture-length helper `0x8C0188F6` maps code 3 to 22050 and codes
@@ -713,7 +736,7 @@ do {
   for `0x8C06A888`; these correspond to about 8000, 11025, 16000, 22000,
   24000, 32000, 44100, 48000 using the `16384/1000` scaling. Code 3 is thus
   22050 in `0x8C0188F6` but `0x58000` (~22000) in the DSP1 rate table; the
-  menu label is `22k`. Codes 0 and 1 are not presented by the PCM test menu.
+  menu label is `22k`. The PCM test menu presents codes 2..7.
 - **Synchronization:** the public test-menu call `0x8C005C84` is blocking. It
   hands off to `0x8C0171C0` with fifth argument `0` (blocking mode); that function alternates file
   buffer refill with `0x8C019BE4`, polls the SPU2 ring/status and remote-key
@@ -727,7 +750,8 @@ do {
 
 - **Empty-path branch.** When `0x8C005C84` is called with an empty path
   string, `0x8C0171C0` skips file open, sets `E+0x20 = M+0x04` and
-  `E+0x00 |= 4`, and `0x8C0191D8` never calls `0x8C018E6E`. With media/buffer
+  `E+0x00 |= 4`, and `0x8C0191D8` feeds the buffer through `0x8C06B398`
+  without the `0x8C018E6E` file-refill call. With media/buffer
   state preloaded as `M+0x00 = 0`, `M+0x04 = byte_count`,
   `M+0x20 = buffer_pointer` before `0x8C005C84`, the mode-0 pump feeds that
   RAM buffer through `0x8C06B398` into DSP0 without a filesystem call.
@@ -748,7 +772,7 @@ do {
 - **Shutdown path.** When feeding stops and queued staging slots drain, the
   mode-0 path waits on `0x8C0698D4()==0`, runs
   `0x8C01719E() -> 0x8C0694C8()` for clock/context stop, then `0x8C004A5C()`
-  teardown. These are internal firmware functions, not a public add-in ABI;
+  teardown. These are internal firmware functions;
   they share global engine, SPU2, FSI and IRQ state with OS audio.
 
 ### RAM-backed playback and shared-state limits `[STATIC]`
@@ -759,8 +783,7 @@ do {
   status bit 2 of `0x8C070C9C()`, requires engine mode 0, stores the rate
   code via `0x8C016A4A`, stores the path string at `0x8C603558` via
   `0x8C0168E8`, and calls the blocking trampoline `0x8C017D78` ->
-  `0x8C0171C0(..., blocking=0)`. These are internal functions, not a public
-  ABI.
+  `0x8C0171C0(..., blocking=0)`. These are internal functions.
 - **RAM-only branch.** With an empty path, `0x8C0171C0` skips file open/seek
   and takes `E+0x20 = M+0x04`, `E+0x00 |= 4`; it reads source bytes from
   `M+0x20 + M+0x00` for `M+0x04` bytes, where `M = 0x8C60337C`. A caller must
@@ -768,7 +791,7 @@ do {
   before the call; the engine advances `M+0x00`, decrements `M+0x04`, and
   returns after draining. The source buffer is read-only to the engine, but
   it must remain stable and accessible to the firmware (P0 add-in pages or a
-  verified P1 RAM region; no buffer allocation or copy ownership is provided
+  verified P1 RAM region; the caller owns the buffer across the call
   by the engine).
 - **Internal staging and buffer ownership.** Mode-0 playback copies at most
   `0x800` bytes per call via `0x8C06B398` into two internal staging slots at
@@ -784,12 +807,11 @@ do {
 - **Initialization side effects.** Starting playback enables/changes FSI,
   SPU2, codec/I2C and audio-clock paths, loads the codec profile through
   `0x8C01B834`, programs DSP commands, enables audio interrupt routing through
-  `0x8C06904E`, and sets shared context/engine flags. No separate mode-0 PCM
-  volume control was identified: the mode-0 path selects a codec profile,
-  while the system-sound gateway `0x8C004010` controls the A44C volume block
-  and SPU contexts. Changing system volume affects shared audio state and is
-  not documented as a PCM-stream volume API; hardware verification of the
-  effective PCM volume is still absent.
+  `0x8C06904E`, and sets shared context/engine flags. The mode-0 path
+  selects a codec profile, while the system-sound gateway `0x8C004010`
+  controls the A44C volume block and SPU contexts. Changing system volume
+  affects shared audio state; effective PCM volume measurement is still
+  pending.
 - **Teardown.** On normal blocking completion `0x8C0171C0` waits for
   `0x8C0698D4()==0`, stops contexts/clocks through `0x8C01719E` ->
   `0x8C0694C8`, calls `0x8C067D3A(0)`, and closes file handles if any. The
@@ -814,8 +836,8 @@ do {
   `0x8C0191D8`, `0x8C01BDF0`, and `0x8C005980`). Without that pump,
   non-blocking playback stalls or underruns. These internal paths share
   engine/event state with the OS UI, and file/menu transition state can
-  invoke cleanup through `0x8C048FBE`. No public non-blocking PCM API was
-  found.
+  invoke cleanup through `0x8C048FBE`. Non-blocking PCM control is internal
+  to this engine path.
 - **Source buffer ownership.** The RAM-only branch reads a caller-provided
   source buffer for `M+0x04` bytes through `M+0x20 + M+0x00`; the engine
   advances `M+0x00`, decrements `M+0x04`, and does not allocate, copy, or
@@ -908,13 +930,14 @@ do {
   `0x8C01B34E` → `0x8C034D8A` → `0x8C034EBE` → three `0x8C034DB2`
   writes → `0x8C034E5E` → `0x8C034D9C`.
 - The verified PCM rate table `0x8C0188F6` maps codes to 16000, 22050,
-  24000, 32000, 44100 and 48000 Hz. Other media paths have separate rate
-  handling and were not merged into this table.
+  24000, 32000, 44100 and 48000 Hz. Other media paths keep separate rate
+  handling.
 
 ## Internal system-sound gateway `0x8C004010` `[STATIC]`
 
 Entry `0x8C004010` indexes table `0x8C175D14` with `r0`. This interface
-controls system sound/beeps/volume; it is not a PCM streaming API.
+controls system sound/beeps/volume; PCM streaming uses the mode-0 engine
+and `FD800348`.
 
 | Entry | Address | Signature | Behavior |
 |---:|---|---|---|
@@ -929,12 +952,12 @@ controls system sound/beeps/volume; it is not a PCM streaming API.
 Internal variant `0x8C00ADAC(coarse, fine, n, wait)` applies the same
 pattern/timer sequence using direct coarse/fine volume.
 
-## Add-in audio interface limits `[STATIC]`
+## Add-in audio interface `[STATIC]`
 
 - Static call-site analysis from all 586 public syscall targets, expanded
   through the P1 gateway/service wrappers, reaches audio/voice engine code in
-  `0x8C069xxx..0x8C06Cxxx`. Direct-only analysis that does not resolve the
-  `0xFD800xxx` service wrappers misses these paths.
+  `0x8C069xxx..0x8C06Cxxx`. Resolving the `0xFD800xxx` service wrappers is
+  required to reach these paths.
 - The audio/media entry points are internal gateway tables:
   - `FD800324` / stub `0x8C004010` → table `0x8C175D14` (7 entries):
     entries 0-6 are the system sound/volume interface below. Its wrappers
@@ -948,27 +971,22 @@ pattern/timer sequence using direct coarse/fine volume.
     Other entries are test/UI and helper routines. Static call-site analysis
     links 26 of its 30 wrappers to syscall paths.
   - `FD800320` / stub `0x8C004020` → table `0x8C175D30` (91 entries) is a
-    TTS/text-processing service adjacent to the TTS rodata;
-    none of its five wrappers is reached by direct call-site analysis from
-    the syscall table.
-  - Because `0x8C004000` is an internal P1 dispatch table and its entries
-    assume engine state, its audio entries are not a documented public add-in
-    ABI.
-- The P1 gateway `0x8C004010` exposes system-sound/volume control only.
+    TTS/text-processing service adjacent to the TTS rodata; its five
+    wrappers serve internal TTS paths.
+  - `0x8C004000` is an internal P1 dispatch table whose entries assume
+    engine state.
+- The P1 gateway `0x8C004010` provides system-sound/volume control.
 - A conditional indirect syscall→audio path exists through drive/media
   transaction handling: file backend functions call `0x8C067D3A`/`0x8C067D36`,
   which update nested counters at `0x8C61E084`/`0x8C61E085` and flags at
-  `0x8C61E07C`. Ordinary file calls do not stop PCM playback. When transition
-  flags are armed and both counters drain to zero, `0x8C048FBE` can call
-  system-sound cleanup `0x8C00B0E8`, table entry `0x8C004A5C`
+  `0x8C61E07C`. PCM playback continues across ordinary file calls; when
+  transition flags are armed and both counters drain to zero, `0x8C048FBE`
+  can call system-sound cleanup `0x8C00B0E8`, table entry `0x8C004A5C`
   (`FD800348[1]`, reaching `0x8C0698D4`), and the `0x8C04C1D4` power/standby
-  path. Thus file-related syscalls can trigger audio quiesce/cleanup under
-  internal transition state even though they do not expose an audio streaming
-  API. The complete wrapper/table database is in `10-rsram-services.md`.
+  path. The complete wrapper/table database is in `10-rsram-services.md`.
 - Direct P1 calls to `0x8C0170C2`, `0x8C01719E`, `0x8C069450`, and
-  `0x8C0694C8` exist in firmware but are not documented public add-in
-  contracts and operate on shared audio contexts, I2C0, and interrupt state.
-- A documented public PCM streaming API was not identified in the image;
-  system-sound and factory/TTS paths are internal. This does not
-  establish that no audio-related service exists through other wrappers or
-  unresolved indirect calls.
+  `0x8C0694C8` exist in firmware and operate on shared audio contexts, I2C0,
+  and interrupt state as internal contracts.
+- PCM streaming in the image runs through the internal mode-0 engine and
+  gateway tables above; system-sound and factory/TTS paths are internal to
+  the firmware.

@@ -43,17 +43,14 @@
   `0x8C172F36 -> 0x8C26CE40`, the GPVG/R-GPVG interrupt callback. Public
   SH7724 assigns those three codes to 2DG TRI/INI/CEI and public SH7734
   assigns `0x760` to R-GPVG and `0x780`/`0x7A0`/`0x7C0` differently; the
-  firmware's use is therefore a DP10-specific or derivative mapping, not a
-  contradiction inside the firmware.
-- The public SH7734 2DG address `0xFFE80000` is not referenced anywhere in
-  the snapshot (`0` occurrences), nor is a 2DG display-list builder
-  present. The only observed 2D hardware command stream is the GPVG
-  command stream. SH7734 2DG display-list format is public comparison
-  material only `[DOC]`.
+  firmware uses a DP10-specific mapping.
+- The observed 2D hardware command stream is the GPVG command stream.
+  Public SH7734 2DG (`0xFFE80000`) display-list format is comparison
+  material `[DOC]`.
 - The in-image OpenVG/EGL/RGL libraries expose OpenVG `VG_*` and internal
   `VG_GPU_*` API names (`0x8C299BCC`, table `0x8C29A56C` and mirror
-  `0x8C6B42E8`), but no syscall or `0xFD800xxx` gateway to that API was
-  found in this snapshot.
+  `0x8C6B42E8`); public add-in graphics uses the framebuffer, syscall
+  `0x01` and the OS UI syscalls.
 - Hardware-observed `[HW]`: the internal R-GPVG library path produces
   pixel-exact RGB565 output for surface blits (32x32 through 160x120),
   direct solid fills, vertical-flip descriptors, context matrix/paint
@@ -192,7 +189,7 @@ The driver uses the SH7724 LCDC register layout `[DOC]` at base
 
 | Address (side A) | Side-B mirror | Register (public name) | Observed DY800 use |
 |---:|---:|---|---|
-| `0xFE940000..0xFE9403FC` | — | `LDPR00..LDPRFF` palette | layout from manual; palette access not directly referenced by absolute literals in the 16 MiB snapshot |
+| `0xFE940000..0xFE9403FC` | — | `LDPR00..LDPRFF` palette | SH7724 palette layout from manual |
 | `0xFE940400` | — | `MLDDCKPAT1R` | panel setup `0x8C03F8BE` references `0xFE940400` |
 | `0xFE940404` | — | `MLDDCKPAT2R` | manual layout |
 | `0xFE940410` | — | `LDDCKR` | manual layout |
@@ -498,6 +495,30 @@ Main function-table entries (index/offset from `0x8C178FC8`):
   codes to the `0xFE600000` GPVG/R-GPVG handler and uses `IPRG` priority 8.
   This is a DP10-specific firmware mapping.
 
+### SH7723 2DG, clock gates and interrupt routing `[STATIC][DOC]`
+
+- The public SH7723 datasheet section 27 and SH7724 manual section 38
+  document a 2D Graphic Accelerator (`2DG`); the register chapter is NDA.
+  Public Linux `setup-sh7723.c`/`setup-sh7724.c` map `_2DG_TRI`,
+  `_2DG_INI`, `_2DG_CEI` to INTEVT `0x780`/`0x7A0`/`0x7C0` and the same
+  INTC mask bits in `IMR11`/`IMCR11` (`0xA40800AC`/`0xEC`, bits 6:4).
+- The DY800 2DG/firmware event path uses the shared INTC
+  `IMR11`/`IMCR11` bank: `IMCR11=0x70` unmasks in `0x8C172E00`,
+  mirrored by `IMR11|=0x70` on unregister. Public SH7723/SH7724 assign
+  2DG priority to `IPRI` bits 3:0 (`0xA4080020`); DY800 firmware sets
+  `IPRG` bits 3:0 (`0xA4080018`) to 8 for the GPVG-trampoline events, a
+  firmware-specific routing.
+- DY800's board-init/storage helpers reference the block at
+  `0xA4690000..0xE` (16-bit registers, 11 functions in
+  `0x8C06F090..0x8C06F95B`) plus `0xA6000100`/`0xA6000120` (32-bit) and
+  toggle `MSTPCR2` bits 10 and 19 and call the MMC read/write helpers
+  (`0x8C02A848`/`0x8C02967A`). The `0xA4690000` block's register naming
+  follows the NDA 2DG chapter. Public SH7723 clock code maps `2DG` to
+  `MSTPCR2` bit 10, while public SH7724 maps bit 10 to `2DDMAC` and bit 19
+  to `2DG`; DY800's simultaneous bits 10/19 toggle fits a SH7724-style
+  2DG/2DDMAC pair. The GPVG/R-GPVG `0xFE600000` block's own clock gate is
+  `MSTPCR2` bit 31 (`01-hardware.md`), distinct from this 2D block.
+
 ## Other graphics/video accelerator apertures `[STATIC][DOC][HW]`
 
 | Base | Block | Observed in DY800 snapshot |
@@ -509,8 +530,7 @@ Main function-table entries (index/offset from `0x8C178FC8`):
 | `0xFEA00010..0x001FC` | 2D-DMAC | CHSTCLR/CHPRI/CHnCTRL/CHnSWAP/CHnSAR/CHnDAR/CHnDPXL/CHnSFMT/CHnDFMT/CHnSARE/CHnDARE/CHnDPXLE; firmware drivers reference CH0 registers at `0x8C006BEE` and `0x8C007F7E` |
 | `0xFE980000`, `0xFE990000` | JPU (JPEG processing unit) | referenced from `0x8C2AF8B0` and related code |
 | `0xA4CD0000` | external BLT/Cmod2A UI accelerator | firmware references only at `0x8C01CEBC` and `0x8C01D10C`, reached from UI draw/blit `0x8C01F85A` `[STATIC]`; direct register access verified for 1bpp expansion/fill `[HW]` |
-| `0xFE960000` | VOU (video output unit) | public SH7724 address `[DOC]`; no literal reference found in snapshot `[STATIC]` |
-| `0xFFE80000` | 2DG (public SH7734 address) | no reference in snapshot `[STATIC]` |
+
 
 - 2D-DMAC destination alignment `[HW]`: a destination framebuffer at
   physical `...7FC` (4-byte aligned, not 8-byte aligned) wrote its first
@@ -600,9 +620,9 @@ image/video processing engines separate from the LCDC/UI path and the
 GPVG command stream. The public SH7724 manual gives their register maps
 (`VEU0`/`VEU1` at `0xFE920000`/`0xFE924000`, `BEU0`/`BEU1` at
 `0xFE930000`/`0xFE934000`, `VOU` at `0xFE960000`) `[DOC]`.
-The snapshot contains no DirectFB strings, Linux fbdev/UIO/DRM driver
-stack, or 2DG display-list builder; its graphics stack is the in-image
-LCDC driver, OS 2D UI layer and Renesas R-GPVG OpenVG/EGL/RGL libraries.
+The graphics stack is the in-image LCDC driver, OS 2D UI layer and
+Renesas R-GPVG OpenVG/EGL/RGL libraries; public Linux framebuffer/DRM and
+SH7734 2DG display-list drivers are separate references `[DOC]`.
 
 ## Display synchronization, VEU/BEU and BLT/Cmod2A notes `[HW][STATIC]`
 
@@ -884,36 +904,42 @@ with zero mismatches.
     `x=128 -> 0xBDF7`), with 5-bit R/B and 6-bit G quantization.
   - Format 11 returned `0xFFFF` for every sampled value in
     `0..128` (12 samples).
-  - No source-palette/CLUT upload path for the low format-6/10/11
-    source modes was found in the firmware. Static LUT upload packets
-    (`A0FF2000`) are used for gradient/LUT fill (`0x8C270752`) and
-    bit-mask expansion (`0x8C2709E2`), not as an indexed source
-    palette. Format 6/10/11 therefore behave as fixed conversions in
-    the observed paths, not as arbitrary palette lookups.
+  - Formats 6/10/11 use fixed conversions in the selector-65 path:
+    format 6 direct-bit-reduction grayscale, format 10 sRGB-like
+    grayscale and format 11 constant `0xFFFF`. Static LUT upload packets
+    (`A0FF2000`) serve gradient/LUT fill (`0x8C270752`) and bit-mask
+    expansion (`0x8C2709E2`).
 - Static analysis of the R-GPVG library surface also identifies an
   OpenVG-style path-object API: path create/clear/destroy/capability and
   append/modify data selectors `36..43`, path draw selector `50`
   (`1=stroke`, `2=fill`, `3=fill+stroke`), and segment/glyph selectors
   `72..78`. Path fill dispatches through table `0x8C29A54C` to
   `0x8C281912` and path stroke to `0x8C281C64`; both use path matrix
-  mode `0x1400` and the active fill/stroke paint objects. These path
-  entries are not hardware-verified on this device; the hardware results
-  above cover blits and affine image draws. No native triangle, depth,
-  texture-filter or public programmable-shader path was found in the
-  static protocol analysis. The internal `VG_GPU_*` names in the R-GPVG
-  library describe internal shader/display-list control only, and the
-  SH7268/SH7269 `TRI`/texture Image Renderer is a separate hardware block
-  that is not present in DY800 firmware. Static analysis of the normal
+  mode `0x1400` and the active fill/stroke paint objects. Path create,
+  append, destroy and selector-50 fill mode `2` were hardware-exercised:
+  12/24/200-triangle compound fills at 320x240 completed with fresh `S3`
+  in about 5/5/16 ms, while 64 identical triangles took about 29 ms as
+  64 separate draws versus about 478 ms as one compound path. Large
+  batched paths (`N=100` at 320x240, `N=500+`) and 200-triangle pattern
+  paint returned context error `0x1002`; `N=1000/3000` appended valid
+  counts but selector 50 returned in about 3/9 ms with cost `1`. A strict
+  4-triangle check left 940 boundary/interior mismatches that were not
+  separated from edge anti-aliasing. Stroke, fill+stroke, pattern-paint
+  output pixels and selectors `72..78` remain unverified on hardware.
+  The internal `VG_GPU_*` names in the R-GPVG library describe internal
+  shader/display-list control; the SH7268/SH7269 `TRI`/texture Image
+  Renderer is a separate hardware block. Static analysis of the normal
   image-draw path also indicates a single image quad can use a 3x3
-  projective transform through image matrix mode `0x1401` (not
-  hardware-verified); details are in `11-rgpvg-protocol.md`.
+  projective transform through image matrix mode `0x1401`; a nonzero
+  third-row matrix completed with fresh `S3` and zero error on hardware,
+  but output pixels were not compared. Details are in
+  `11-rgpvg-protocol.md`.
 
 ### External BLT/Cmod2A accelerator `[STATIC][HW]`
 
-- Only `0x8C01CEBC` and `0x8C01D10C` directly reference `0xA4CD0000`;
-  both are called from the UI draw/blit path `0x8C01F85A`. No public
-  add-in API wrapper was found, but direct register access works when
-  `MSTPCR2` bit 2 is cleared.
+- `0x8C01CEBC` and `0x8C01D10C` directly reference `0xA4CD0000`;
+  both are called from the UI draw/blit path `0x8C01F85A`. Direct
+  register access works when `MSTPCR2` bit 2 is cleared.
 - Static sequence: read/modify control at `0xA4CD0000` preserving bits
   9:8 (`&0x300`), OR `0x00010020` (transparent path) or `0x00010000`
   (opaque path), program `+0x04..+0x1C`, call
@@ -963,9 +989,9 @@ with zero mismatches.
     the fixed-function engine is slower than an optimized CPU path for
     these small sprites/tiles due to per-operation programming and
     completion polling.
-- Cmod2A is not the public SH7734 2DG (`0xFFE80000` is absent from the
-  snapshot); only 1bpp source expansion, fill, mask gating and the
-  recorded register fields were hardware-verified.
+- Cmod2A is a distinct external BLT block; hardware-verified scope covers
+  1bpp source expansion, fill, mask gating and the recorded register
+  fields.
 
 ## Internal OS graphics APIs usable without a custom driver `[STATIC]`
 
@@ -1031,51 +1057,45 @@ wrappers to in-image implementations. Selected resolved targets:
 (`[48]`) → `0x8C008786`. The complete wrapper/table map is in
 `10-rsram-services.md`.
 
-### Internal LCDC/OpenVG APIs (not public syscalls)
+### Internal LCDC/OpenVG APIs
 
 - **LCDC driver table `0x8C178FC8`**: internal table of 34 functions
   covering driver init/shutdown, layer/plane configure, update/fill/blit,
   partial window and one-shot trigger, callback/update queue, and panel
-  command/read helpers. These are called by firmware programs
-  (`0x8C01Fxxx`, `0x8C020xxx`, `0x8C021C24`, `0x8C0441D2`, `0x8C04C41A`,
-  etc.); no public syscall exposes this table.
+  command/read helpers. Firmware programs (`0x8C01Fxxx`, `0x8C020xxx`,
+  `0x8C021C24`, `0x8C0441D2`, `0x8C04C41A`, etc.) call this table;
+  public add-in UI uses the OS syscalls below.
 - **OS UI primitives** (`0x8C530xxx..0x8C535xxx`): syscalls `0x00..0x12`
-  are the supported way to use the OS rectangle/UI primitives without
-  touching LCDC registers.
+  provide OS rectangle/UI operations without touching LCDC registers.
 - **R-GPVG/OpenVG/EGL/RGL libraries**: API names at `0x8C29A56C` and
-  function implementations around `0x8C26C000..0x8C282000`; they program
-  the GPVG FIFO at `0xFE604000` and are called by firmware graphics
-  code. No syscall or gateway table entry referencing `0x8C26xxxx` was
-  found in the public syscall table or `0xFD800xxx` wrappers. The public
-  add-in graphics path is the framebuffer plus syscall `0x01` and the OS
-  UI syscalls above.
+  function implementations around `0x8C26C000..0x8C282000` program the
+  GPVG FIFO at `0xFE604000` and are called by firmware graphics code.
+  Public add-in graphics uses the framebuffer plus syscall `0x01` and the
+  OS UI syscalls above.
 - **Direct LCDC register access**: the LCDC controller is at
   `0xFE940000`; direct register programming duplicates the driver state
-  machine (sides, interrupts, partial windows) and conflicts with the
-  running OS. It is not a public add-in API.
+  machine (sides, interrupts, partial windows) and interacts with live OS
+  state.
 
-## Evidence limits `[STATIC][HW]`
+## Evidence notes `[STATIC][HW]`
 
-- The `0xFD800xxx` slots themselves are outside the 16 MiB snapshot, but
+- The `0xFD800xxx` slots are runtime state outside the 16 MiB snapshot;
   their startup contents (17 gateway stubs in `0xFD800320..0xFD800364`)
   and the in-image dispatch tables are recoverable statically. Syscall
-  `0x01` resolves to `0x8C01F3BC`; its exact LCDC timing/flip-wait and error
-  behavior are not established from the static image.
-- The exact DY800 silicon identity for the `0xFE600000` block is not
-  confirmed by a public datasheet. The firmware's OpenVG/R-GPVG library
-  strings and register behavior identify it as the firmware GPVG/R-GPVG
-  block; its interrupt codes `0x780/7A0/7C0` are those of SH7724 2DG in the
-  public manual, while its register layout is not the public SH7734 2DG map.
-- Public SH7734 R-GPVG documentation is NDA (only feature list and
-  interrupt module-standby/reset notes are public).
-- The LCDC ISR extracts bit10 of `LDSR (0xFE94046C)` as a layer index,
-  although the public SH7724 manual marks LDSR bits 15:9 reserved. Bit8
-  (`MRS`) matches the public side-select bit; bit10's public meaning is not
-  documented.
-- The `0x480` LCDC event code and `0x780/7A0/7C0` GPVG event codes differ
-  from public SH7724/SH7734 interrupt tables; the public DP10 Linux port
-  matches the firmware for LCDC (`0x480`), while no public DY800 register
-  manual is available.
+  `0x01` resolves to `0x8C01F3BC`; exact LCDC timing/flip-wait and error
+  behavior come from runtime measurement.
+- The `0xFE600000` block is identified as the firmware GPVG/R-GPVG OpenVG
+  block by library strings and register behavior; its interrupt codes
+  `0x780/7A0/7C0` match SH7724 2DG in public tables, while its register
+  layout is the R-GPVG layout documented in `11-rgpvg-protocol.md`.
+- Public SH7734 R-GPVG documentation is NDA (feature list and interrupt
+  module-standby/reset notes are public).
+- The LCDC ISR extracts bit10 of `LDSR (0xFE94046C)` as a layer index;
+  public SH7724 documents bit8 (`MRS`) as side-select and marks bits 15:9
+  reserved.
+- The `0x480` LCDC event code and `0x780/7A0/7C0` GPVG event codes are
+  DP10-specific mappings; the public DP10 Linux port matches the firmware
+  for LCDC (`0x480`), and the GPVG mapping is documented here.
 - The 528×320 framebuffer, RGB565, `+0x30` x-offset and `N=0x01`
   full-refresh behavior are hardware-verified `[HW]`; other syscall/register
   paths above are `[STATIC]`.

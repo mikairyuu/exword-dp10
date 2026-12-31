@@ -103,7 +103,7 @@ Verified CPG (`0xA4150000`) register values:
     each KICK;
   - RSRAM `0xFD8007B2` writes the same value and polls the same bit.
   - This encoding sets `SFC=1`, which the commercial SH7724 table
-    prohibits. No firmware path writes `SFC=0`.
+    prohibits.
 - The clock helpers also access CPG offsets `+0x28` (`A4150028`) and
   `+0x44` (`A4150044`), which are not in the public SH7724 CPG register
   map (the same offsets hold `PLL2CR` and `SSCGCR` on SH7305-class
@@ -155,11 +155,10 @@ Verified CPG (`0xA4150000`) register values:
 
 CPG module-stop registers are `MSTPCR0=0xA4150030`,
 `MSTPCR1=0xA4150034` and `MSTPCR2=0xA4150038`; a set bit stops the
-module clock and a cleared bit enables it (`[DOC]`). The 16 MiB image and
-the relocated RSRAM blob contain no access to `MSTPCR1`. The tables below
-list the recovered `MSTPCR0`/`MSTPCR2` accesses, including computed-base
-and pointer-based accesses. "Set" means bit value 1 (module stop);
-"clear" means bit value 0.
+module clock and a cleared bit enables it (`[DOC]`). The recovered module
+control accesses target `MSTPCR0`/`MSTPCR2`, including computed-base and
+pointer-based accesses. "Set" means bit value 1 (module stop); "clear" means
+bit value 0.
 
 #### MSTPCR2 accesses `[STATIC]`
 
@@ -214,8 +213,8 @@ which are unassigned in that public SH7724 table. `MSTPCR2` bit31
 controls the R-GPVG module clock: with bit31 set the live GPU registers
 read zero, and clearing bit31 makes them readable (`[HW]`; see
 `11-rgpvg-protocol.md`). On DY800, `MSTPCR2` bit 22 gates VEU
-(`0xFE920000`) and bit 24 gates BEU (`0xFE930000`); clearing bits 2, 4,
-12, or 15 does not expose either engine (`[HW]`). Firmware accesses
+(`0xFE920000`) and bit 24 gates BEU (`0xFE930000`); VEU and BEU stay gated
+with bits 2, 4, 12, or 15 cleared (`[HW]`). Firmware accesses
 matching bits 22/24 are at `0x8C0AF9DE`/`0x8C0AF9EA` and
 `0x8C0AFBCC`/`0x8C0AFBD8` (`[STATIC]`). P3 pool addresses are passed
 directly (`0xD...`) to VEU/BEU and 2D-DMAC.
@@ -363,16 +362,16 @@ validate and complete the GPU path but do not produce matching CPU/GPU
 readback; selector-79 colour-matrix pixel output and the non-normal
 paint modes of `0x270FAA` remain pixel-unverified (normal-mode image
 draw, 2x scaling, P3 target redirect and direct LCDC 480-stride scanout
-are verified above). Detailed timings, credit costs and negative findings
-are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
+are verified above). Detailed timings, credit costs and capability
+evidence are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 
 ## Display `[HW][STATIC]`
 
 - Framebuffer window: P2 `0xACA00000`.
 - The P2 window aliases P1/physical `0x8CA00000`. The 16 MiB
   `0x8C000000..0x8CFFFFFF` image therefore contains the `0x52800`-byte
-  framebuffer region at `0x8CA00000..0x8CA527FF`; it is not a separate
-  RAM block (`03-memory-mmu.md`).
+  framebuffer region at `0x8CA00000..0x8CA527FF`, within the same RAM
+  block (`03-memory-mmu.md`).
 - Format: 528 × 320, RGB565, big-endian, stride 528 pixels, frame size
   `0x52800` bytes.
 - Full-screen refresh service: syscall `N=0x01` with arguments
@@ -438,10 +437,9 @@ are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
   (`0xFD8036F4`, `0xFD80384C`, `0xFD801EDC`, `0xFD801F30`) and are entered
   from the main power/board path `0x8C04C1D4` and factory self-refresh tests.
   The standby/self-refresh path toggles `0xFEC10044` bit 10 (legacy BSC
-  `SDCR.RMODE` position) rather than accessing the SH7724 DBSC
-  (`0xFD000xxx`); see `03-memory-mmu.md`. No documented safe add-in
-  sleep/wake API was identified; direct STBCR writes or sleep entry would
-  race OS interrupt, cache, clock and RTC state (`[STATIC]`).
+  `SDCR.RMODE` position); see `03-memory-mmu.md`. Sleep/wake is an internal
+  OS path: direct STBCR writes or sleep entry race OS interrupt, cache,
+  clock and RTC state (`[STATIC]`).
 
 ## Peripheral address map `[STATIC][DOC]`
 
@@ -451,11 +449,11 @@ are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 | `0xA4080000` | INTC IPR/IMR/IMCR | SH7724 layout |
 | `0xA413FEC0` | RTC | 2-byte register spacing |
 | `0xA4150000` | CPG | clocks, module stop and `STBCR` at `+0x20` |
-| `0xA4410000` | serial/SCIF-style transport window | offsets `+0x00..+0x1C` used by the `FD800338` service functions; external block identity is not documented |
+| `0xA4410000` | serial/SCIF-style transport window | offsets `+0x00..+0x1C` used by the `FD800338` service functions |
 | `0xA4470000` | I2C0 | `+00` ICDR0, `+04` ICCR0, `+08` ICSR0, `+0C` ICIC0 |
 | `0xA44A0000` | CMT compare-match timer | SH7724 layout |
 | `0xA44B0000` | KEYSC | key matrix |
-| `0xA44C0000` | Audio volume/control block | not part of SH7724 manual |
+| `0xA44C0000` | Audio volume/control block | DY800-specific block |
 | `0xA44D0000` | 6-channel 32-bit timer | `+0x30` channel base |
 | `0xA4CA0000` | MMCIF | internal eMMC controller |
 | `0xA4CD0000` | external BLT/Cmod2A accelerator | 1bpp expansion/fill registers; `MSTPCR2` bit 2 gate `[STATIC][HW]` |

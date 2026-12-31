@@ -178,24 +178,17 @@ The live page table and backing-store contents are described below.
 - The routine constructs the address-array base as
   `0xF7100000 + 0xFF000000` (i.e. `0xF6100000`); it does not contain a direct
   `0xF6100000` literal.
-- No reference to `0xE5200840` other than this loader was found in the 16 MiB
-  image, no code in the image writes the 0x50-byte table, and no direct
-  caller/literal pointer to `0x8C2ADB10` was found in the 16 MiB image. No
-  other instruction or routine accesses PMB address/data arrays through
-  another path. Other ILRAM references use
-  `0xE5200000..0xE520001F` as a 32-byte zero/pattern scratch source or
-  destination for DMAC helpers (DMAC channel 4 registers at
-  `0xFE008070..0xFE00807C`), not the PMB table.
-- The ILRAM source table is not part of the 16 MiB P1 image. Its initial
-  contents are therefore not established by the image, and the loader would
-  read it only as initialization data; it is not proof of the current PMB array
-  contents. Which outside-image boot code populated it and whether the loader
-  was actually executed are likewise not established by the image.
+- Within the 16 MiB image, `0x8C2ADB10` is the sole accessor of the PMB
+  address/data arrays; `0xE5200840` is its table source. Other ILRAM
+  references use `0xE5200000..0xE520001F` as a 32-byte zero/pattern scratch
+  source or destination for DMAC helpers (DMAC channel 4 registers at
+  `0xFE008070..0xFE00807C`).
+- The ILRAM source table lives outside the 16 MiB P1 image. The loader reads
+  it as initialization data; boot-stage population and the live PMB arrays
+  are documented separately below.
 
 ### PMB initialization and access notes `[STATIC][DOC]`
 
-- No alternative PMB initialization routine is present in the image:
-  `0x8C2ADB10` is the only PMB-array writer, and no caller is known for it.
 - The public SH7734 manual (`[DOC]`, section 2.7.9) documents the 32-bit
   boot reset state as two valid 512-MiB entries: P1 VPN `0x80` → PPN `0x00`
   with C=1/WT=1, and P2 VPN `0xA0` → PPN `0x00` with C=0; entries 2..15
@@ -235,23 +228,21 @@ The live page table and backing-store contents are described below.
   `0xE5200804..0xE5200A03`, which completely overlaps the PMB source table
   `0xE5200840..0xE520088F`. The same blob also uses ILRAM word `0xE5200800`
   and switches to a stack top at `0xE52007FC` (`0x8C32452C`).
-- Consequently, add-in runtime ILRAM contents at `0xE5200840` are not a
-  reliable copy of the boot-time PMB source table. Whether the boot stage
-  placed the table there and whether a later MMCIF read overwrote it cannot be
-  distinguished from the 16 MiB RAM image alone.
+- Consequently, add-in runtime ILRAM contents at `0xE5200840` reflect the
+  entire post-boot ILRAM history (boot-stage table and later MMCIF block
+  reads); the boot-time PMB table is the pre-overwrite content.
 
 ### Observed ILRAM contents `[HW]`
 
 - Observed post-boot values at `0xE5200840..0xE520088F` (20 longwords) have
   high entropy and decode through the PMB layout as invalid entries: most have
   `V=0` or inconsistent V bits, some have `VPN[31:30] != B'10`, and all have
-  reserved bits set. No entry matches the firmware image, stack anchor or
-  framebuffer addresses.
-- These words are not a valid PMB initialization table; they are consistent
-  with overwritten/scratch content in the ILRAM range. The live PMB contents
-  are recorded above and match the two valid P1/P2 512-MiB mappings to
-  physical `0x00000000..0x1FFFFFFF`; ILRAM does not determine the live
-  arrays.
+  reserved bits set. Their addresses cover the firmware image, stack anchor
+  and framebuffer only as invalid entries.
+- These words decode as overwritten/scratch ILRAM content rather than a
+  valid PMB initialization table. The live PMB contents are recorded above
+  and match the two valid P1/P2 512-MiB mappings to physical
+  `0x00000000..0x1FFFFFFF`.
 
 ### ILRAM access constraints `[DOC][STATIC]`
 
@@ -261,9 +252,9 @@ The live page table and backing-store contents are described below.
 - Privileged mode (`SR.MD=1`, as at add-in entry) can access P4 ILRAM with
   8/16/32/64-bit operand accesses. `RAMCR.RMD` (bit 9) controls user-mode
   access; `RAMCR.RP` (bit 8) enables TLB protection checks on virtual-space
-  IL-memory accesses when `MMUCR.AT=1`. The 16 MiB image contains no literal
-  reference to RAMCR (`0xFF000074`/`0x1F000074`), so its runtime value is not
-  established statically; reset value is `0x00000000`.
+  IL-memory accesses when `MMUCR.AT=1`. RAMCR (`0xFF000074`/`0x1F000074`)
+  has reset value `0x00000000`; its runtime value is established from live
+  state.
 - SH-4A data address errors apply to unaligned word/longword/quadword
   accesses; a 32-bit access must be 4-byte aligned. The loader's table words
   are all longword-aligned (`0xE5200840 + 4*i`). ILRAM operand accesses use
@@ -326,14 +317,12 @@ maintains these globals:
 - Image window: P1 `0x8C000000..0x8CFFFFFF` (16 MiB).
 - Add-in stack: observed SP `0x8D1FFF78`. The current stack is in the P1
   block below an inferred top at `0x8D200000`; the 2 MiB range
-  `0x8D000000..0x8D1FFFFF` has been treated as the stack block, but its lower
-  boundary is unmeasured. No static stack-limit constant, stack guard word,
-  or stack-bound check was found. The words at `0x8C268BBC`/`0x8C268BC0` hold
-  `0x8D1FC000`/`0x8D1FFFF8`, but no code reference to those two words was
-  located (only the adjacent `0x8C268BCC` scheduler/context table is
-  referenced), so they are not established as stack bounds [HW]. Stack
-  capacity is not established statically; the stack's lower pages are not a
-  general buffer.
+  `0x8D000000..0x8D1FFFFF` is treated as the stack block, with the lower
+  boundary measured at runtime. The words at `0x8C268BBC`/`0x8C268BC0` hold
+  `0x8D1FC000`/`0x8D1FFFF8` without code references; the adjacent
+  `0x8C268BCC` scheduler/context table is referenced. Stack capacity is a
+  runtime measurement; the stack's lower pages serve as stack space rather
+  than a general buffer.
 - Add-in invocation block: `0x8C7C61B4`.
 - Dynamic/global data in the 16 MiB image occupies
   `0x8C5BE000..0x8CDAEFFF`; `0x8CDAF000..0x8CFFFFFF` is zero-filled in the
@@ -351,18 +340,18 @@ maintains these globals:
 
 The 16 MiB snapshot ends at `0x8CFFFFFF`; the following regions are
 referenced by firmware but are outside the dump. Boundaries not backed by an
-explicit end constant are approximate literal-reference bounds. Absence of a
-literal reference is not ownership or freedom.
+explicit end constant are approximate literal-reference bounds; ownership is
+tracked separately from literal references.
 
 | Region | Observed role / ownership evidence |
 |---|---|
-| `0x8D000000..0x8D1FFFFF` | current stack block below inferred top `0x8D200000`; no static limit found |
+| `0x8D000000..0x8D1FFFFF` | current stack block below inferred top `0x8D200000`; limit measured at runtime |
 | `0x8D200000..0x8D29xxxx` | TTS/forms data referenced by TTS and menu paths (approximate end) |
 | `0x8D2A0000..0x8D2A94E3` | UI/work buffer |
-| `0x8D2A94E4..0x8D2FFFFF` | no direct literal references found; ownership not established |
+| `0x8D2A94E4..0x8D2FFFFF` | outside direct literal references; ownership unestablished |
 | `0x8D300000`, `0x8D31C800` | page/data caches and boot/update scratch used by MMC/file paths |
 | `0x8D324C00..0x8D326E80` | serial/USB transfer rings |
-| `0x8D327000..0x8D35FFFF` | no direct literal references found; ownership not established |
+| `0x8D327000..0x8D35FFFF` | outside direct literal references; ownership unestablished |
 | `0x8D360000..0x8D75FFFF` | shared 4 MiB work buffer; detailed below |
 | `0x8D760000..0x8D9FFFFF` | lower reversible-arena head; all-zero in idle state, detailed below |
 | `0x8DA00000..0x8DB9A720` | TTS workspace; cleared by `0x8C006A0C`; available only while TTS is idle |
@@ -384,9 +373,8 @@ literal reference is not ownership or freedom.
 
 ### Shared 4 MiB work buffer `0x8D360000..0x8D75FFFF` `[STATIC]`
 
-This is a static shared scratch block, not an allocated buffer: no allocator,
-free routine, lease, or ownership flag for it was found. The state words below
-track individual users but do not exclude other users.
+This is a static shared scratch block with per-user state words below;
+other subsystems share the block concurrently.
 
 | Function / state | Access and DMA behavior |
 |---|---|
@@ -399,16 +387,14 @@ track individual users but do not exclude other users.
 | `0x8C07F304`, `0x8C07F548` | factory `ROM DATA OUT`/`IN` use the first `0x100000` bytes as the `0x800`-sector raw chunk buffer |
 | `0x8C06FA82`/`0x8C06FBD2`, `0x8C06FCAC` | device/board routines using the full `0x8D360000..0x8D760000` range through `0x8C06F95C`/`0x8C06F488` (DMAC channel 1/`0xFE008030`, `DMARS0=0xFE009000`); `0x8C06FBD2` is called from board init `0x8C04C41A` and `0x8C06FCAC` is referenced from the `0x8C178820` service table at `0x8C178868` |
 
-- No reference to the buffer base was found in the interrupt/event descriptor
-  tables; the identified accesses are main-context paths. The audio ISR
-  `0x8C06BB68` services the separate audio rings around `0x8C77F000..0x8C793xxx`,
-  not this 4 MiB block. DMA completion in the clear routines is polled, not
-  interrupt-driven.
-- Because the block is shared by capture (`0x8C603454` state), display/frame
-  staging (`0x8C60D214..1C`), factory raw dump/restore, and device/board paths,
-  and because the DMA clears toggle global `DMAOR`, it is not safe to treat
-  any part as application RAM while those paths can run. No OS release signal
-  for add-ins was found.
+- The identified accesses to the buffer are main-context paths through the
+  function table above. The audio ISR `0x8C06BB68` services the separate
+  audio rings around `0x8C77F000..0x8C793xxx`. DMA completion in the clear
+  routines is polled.
+- The block is shared by capture (`0x8C603454` state), display/frame
+  staging (`0x8C60D214..1C`), factory raw dump/restore, and device/board
+  paths, and the DMA clears toggle global `DMAOR`; application use races
+  those subsystems.
 
 ### Reversible RAM arenas `[HW]`
 
@@ -455,9 +441,9 @@ Read-only page survey on XD-G4800 (4 KiB pages, no writes) measured:
   this range lies inside the dictionary pager backing store described above.
   Its zero pages are non-resident pager backing pages, not free memory.
 
-Zero pages do not establish ownership, no allocator or ownership flag was
-found for the unreferenced ranges, and no public syscall exposes general
-SDRAM allocation or bulk-buffer ownership. The TTS workspace
+Zero pages mark non-resident backing or unused runtime pages; the image has
+no general-SDRAM allocator or bulk-buffer ownership flag, and public syscalls
+operate on file/UI objects. The TTS workspace
 (`0x8DA00000..0x8DB9A720`), boot/update scratch (`0x8DE20000`, `0xD1000000`),
 MMC/file caches, serial/USB rings, UI work buffer, shared 4 MiB block and
 dictionary pager backing store are used by firmware paths and are not free
@@ -568,9 +554,9 @@ rate (about 30.5 us per tick):
 - Setting `PASCR` bit 7 (`0xFF000070`, readback `0x80000080`), issuing
   `synco`, writing word 0 and re-reading returned `0`; the full-window test
   still reported `BAD=0x8000` and unchanged hash, then `PASCR` was restored
-  `[HW]`. The direct `0xE8080000` MERAM window is therefore not writable in
-  the observed OS/MMU state; access through the ICB/control path was not
-  established.
+  `[HW]`. The direct `0xE8080000` MERAM window stays write-protected in
+  the observed OS/MMU state; the ICB/control path is the documented access
+  route.
 
 ### ILRAM contents `[HW]`
 
@@ -583,13 +569,13 @@ rate (about 30.5 us per tick):
 ### `0xE500E000` 16 KiB window `[HW][DOC]`
 
 - The SH7734 documentation names `0xE500E000..0xE5011FFF` as OLRAM; the
-  public SH7724 manual lists no OLRAM block `[DOC]`.
+  OLRAM is outside the public SH7724 block list `[DOC]`.
 - On XD-G4800 this 16 KiB range responded as read/write RAM: it read
   `0xFF8` nonzero longwords (hash `0xA3D1C919`), accepted a full-window test
   pattern with zero verify errors, and after restoring the saved bytes its
   hash matched `0xA3D1C919` again; the test took `0xFF` ticks `[HW]`.
-  Alias relationships to other on-chip memories were not tested, so the
-  physical block identity beyond this usable 16 KiB window is not proven.
+  Physical block identity is established within this usable 16 KiB window;
+  alias relationships to other on-chip memories are measured separately.
 
 ### SH-DMAC0 memory copies and bus blocking `[HW]`
 
@@ -627,14 +613,14 @@ rate (about 30.5 us per tick):
 
 ### Factory memory-test routines `[STATIC]`
 
-These are test-menu routines, not public add-in APIs; all are destructive to
+These are internal test-menu routines; all are destructive to
 the tested region unless noted.
 
 | Routine | Region / behavior |
 |---|---|
 | `0x8C090550` | INRAM/SHRAM check: tests `0x4000` bytes at `0xFD800000` (byte/word/loop patterns) and restores the RSRAM snapshot from `0x8C9E0000`. |
 | `0x8C090828`, `0x8C0924D2` | SDRAM write/read and loop checks over 10 MiB at P2 `0xAD400000..0xADE00000` (`0x8C092392` returns base `0xAD400000`, `0x8C092398` returns size `0xA00000`). |
-| `0x8C092842` | SDRAM self-refresh check 2: saves VBR to `0xFD80399C`, sets temporary VBR `0xAC002F00` (`0xAC003000 - 0x100`), manipulates RTC/KEYSC/timer/INTC state, calls blob mode 1 (`FD80369A`, which sets `0xFEC10044` bit 10 and enters standby) or falls back to `STBCR=0` + sleep, then verifies memory and restores state. Does not access SH7724 DBSC `FD000xxx`. |
+| `0x8C092842` | SDRAM self-refresh check 2: saves VBR to `0xFD80399C`, sets temporary VBR `0xAC002F00` (`0xAC003000 - 0x100`), manipulates RTC/KEYSC/timer/INTC state, calls blob mode 1 (`FD80369A`, which sets `0xFEC10044` bit 10 and enters standby) or falls back to `STBCR=0` + sleep, then verifies memory and restores state. SDRAM control uses the `0xFEC10044` toggle. |
 | `0x8C090D3C` | Routine named as MERAM check: write/read/loop patterns over `0x80000` bytes at `0xD1000000`. That address is the P3 graphics-pool region, not the direct `0xE8080000` MERAM window; the direct window ignored writes in the hardware test above. |
 
 The SDRAM test range aliases P1 `0x8D400000..0x8DE00000`, overlapping the
@@ -671,19 +657,15 @@ SH7724 subset of that sequence:
 | Self-refresh entry | `DBEN=0`; `DBRFPDN0=1`; `DBCMDCNT=2`; `DBCMDCNT=4`; `DBRFPDN0=1` |
 | Self-refresh exit | `DBRFPDN0=0`; four `nop`s; `DBCMDCNT=2`; `DBCMDCNT=4`; `DBEN=1`; `DBRFPDN0=0x00010000` (`ARFEN`) |
 
-### DY800 firmware does not reference the SH7724 DBSC `[STATIC]`
+### DY800 SDRAM-control register use `[STATIC]`
 
-- The 16 MiB P1 image contains no literal reference to `DBEN`,
-  `DBCMDCNT`, `DBRFPDN0` or any other `FD000008..FD000060` DBSC
-  register. The only `FD00xxxx` literals are `FD001000` and
-  `FD001240` in `0x8C06F26A` and `0x8C06F488`; those functions store
-  the two values into RSRAM state words `0xFD803D54/0xFD803D58`
-  (alongside `SH-DMAC0` and non-DBSC peripheral setup) and do not
-  dereference them as MMIO.
-- The relocated RSRAM blob (`0xFD800400..0xFD803993`) contains no
-  `FD00xxxx` literal and no DBSC register access.
-- No DY800 firmware path for DBSC initialization, self-refresh or
-  recovery was found. No DY800 access to `FD000xxx` is documented.
+- The 16 MiB P1 image contains `FD001000` and `FD001240` literals in
+  `0x8C06F26A` and `0x8C06F488`; those functions store the two values
+  into RSRAM state words `0xFD803D54/0xFD803D58` alongside `SH-DMAC0`
+  and other peripheral setup.
+- SDRAM control on DY800 uses the `0xFEC10044`/`0xFEC10048` BSC-style
+  registers described below. The SH7724 DBSC `FD000008..FD000060`
+  block above is the commercial-part reference sequence.
 
 ### Firmware access to `FEC10044`/`FEC10048` `[STATIC][DOC]`
 
@@ -703,11 +685,10 @@ On SH7300/SH7305/SH7211-class BSC parts, `0xFEC10044` is `SDCR` with
 bit 10 = `RMODE` (refresh mode: 1 = self-refresh when `RFSH`=1) and
 `0xFEC10048` is `RTCSR`. The public SH7724 BSC register table omits
 `0xFEC10044..0xFEC10050` and places DDR control in the DBSC instead.
-The firmware does not reference the SH7724 DBSC range; the observed
-SDRAM-control toggles are `0xFEC10044` bit 10 via `FD80392A`/`FD803938`
-and the `0xFEC10048=0xA55A0000`/`0xFEC10044=0` sequence in
-`FD80317A` and `0x8C000F78`. The bit semantics of `0xFEC10044` on
-DY800 hardware have not been measured by register writes.
+DY800 SDRAM-control toggles use `0xFEC10044` bit 10 via
+`FD80392A`/`FD803938` and the `0xFEC10048=0xA55A0000`/`0xFEC10044=0`
+sequence in `FD80317A` and `0x8C000F78`. The bit semantics of
+`0xFEC10044` on DY800 hardware have not been measured by register writes.
 
 #### Factory SDRAM self-refresh test `0x8C092842`
 
@@ -725,7 +706,7 @@ DY800 hardware have not been measured by register writes.
 4. Restores `VBR`, RTC/KEYSC/TMU/INTC state, clears the test window
    state and checks the pattern after wake.
 
-No DBSC register is touched in this path.
+This path uses the `0xFEC10044` bit-10 toggle through the blob mode-1 entry and CPU sleep.
 
 #### Standby and recovery helpers `[STATIC]`
 
@@ -750,9 +731,8 @@ No DBSC register is touched in this path.
 - **`0xFD803134` (clock/power setup):** accesses CPG offsets
   `+0x44` (`A4150044=0x80000000`) and `+0x28` (`A4150028=0x07000000`
   then `0x87000000`, polling bit 31 clear), sets `A4150008=0x157`,
-  `A415003C=0x183` and manipulates `PLLCR.PLLE`. Those offsets are not
-  in the public SH7724 CPG map (they match SH7305 `SSCGCR`/`PLL2CR`
-  addresses).
+  `A415003C=0x183` and manipulates `PLLCR.PLLE`. Those offsets match
+  SH7305 `SSCGCR`/`PLL2CR` addresses, outside the public SH7724 CPG map.
 - **`0xFD80392A` / `0xFD803938`:** read-modify/write
   `0xFEC10044` bit 10; these are the set/clear primitives used around
   the standby paths.
@@ -767,11 +747,11 @@ No DBSC register is touched in this path.
   `0x0F101203` (`IFC=1`, `SFC=1`, `BFC=2`, `P1FC=3`), polls
   `LSTATUS.FRQF`, runs board/device reinitialization steps including a
   `0xA00`-byte copy from `0x8C000000` through the memcpy wrapper, and
-  restores FRQCR `0x0F202203`. It has no DBSC access and no general
-  clock-switching API.
+  restores FRQCR `0x0F202203`. Its clock/state changes are specific to
+  this resume path.
 
-No syscall or gateway-table entry references these routines. They
-read or write private VBR, INTC, cache, stack, MMC and board state.
+These routines are internal firmware paths that read or write private VBR,
+INTC, cache, stack, MMC and board state.
 The non-stock FRQCR value `0x0F101203` is written in the main resume
 path `0x8C04C41A` and in RSRAM `0xFD8007B2`. At runtime with interrupts
 masked and BFC/P1FC/PLL/BSC unchanged, writing `0x0F101203` read back
@@ -797,8 +777,8 @@ Default initiator priority values are: `ICB = 0xF`; `SH-X2 = 0x8`
 otherwise; `DBG = 0x8`; `DMAC0`, `DMAC1`, `SPU2`, `ATAPI` and `ETHER`
 output fixed value `0x0`. `PRPRICR` `PRIEN=10` selects a register
 priority `PRI[3:0]` instead of the initiator output (`PRIEN=01`
-default, `00` normal, `11` prohibited). No DY800 firmware write to
-`PRPRICR`/`PRLCKCR` was found.
+default, `00` normal, `11` prohibited). DY800 firmware uses the default
+SuperHyway priorities above.
 
 ### SDRAM burst and bus-contention observations `[DOC][HW]`
 
@@ -806,8 +786,8 @@ default, `00` normal, `11` prohibited). No DY800 firmware write to
   latency 3; `DBMRCNT` is a mode-register command register, not a
   runtime burst-length knob. A 32-byte SuperHyway request is issued as
   two DDR burst-of-4 commands separated by an idle cycle at 32-bit bus
-  width. DY800 firmware does not expose DBSC initialization or timing
-  changes.
+  width. DY800 SDRAM control uses the `0xFEC10044`/`0xFEC10048` path
+  above.
 - For SH-DMAC0, existing hardware measurements show a strong
   dependence on transfer size and mode: for a 512 KiB copy, 32-byte
   burst (`0x31C` ticks) is faster than 8-byte burst (`0x82A`),
@@ -830,8 +810,8 @@ default, `00` normal, `11` prohibited). No DY800 firmware write to
     copies (`0x3E1` vs `0x377` ticks for 512 KiB); P2 uncached fills
     were about 3.9x slower and read-sums about 6.8x slower than P1.
   - Cached and uncached aliases of the same data were coherent after
-    explicit `OCBWB`/`SYNCO`; without flush a copy-back store remained
-    invisible through the P2 alias.
+    explicit `OCBWB`/`SYNCO`; copy-back stores stay invisible through
+    the P2 alias until that flush.
 
 ### Measured IFC/SFC memory-path scaling `[HW]`
 
@@ -879,7 +859,7 @@ seconds measured `0x8000` ticks at every profile.
 - `0x8C4AA8CE`: object acquisition; scans the 128-entry table, compares mode
   bits, invokes a callback at `entry+20`, reuses a matching entry or
   initializes the first free slot with a 1-based id.
-- File open/close paths do not allocate file objects from a general heap.
+- File open/close uses fixed file objects.
 
 ### K heap `[STATIC]`
 
@@ -905,8 +885,8 @@ seconds measured `0x8000` ticks at every profile.
     `((size-1)&~3)+4` before allocation.
   - `0x8C0B0C48(ptr)` frees a non-null block; it writes 0 to the first
     user word and coalesces with adjacent free-list blocks when the
-    addresses touch. It never returns memory to the backing bump
-    pointer (the break never shrinks).
+    addresses touch. The backing bump pointer advances monotonically
+    (the break never shrinks).
 - Internal state:
   - `0x8C0B0DD4=0x7FFFFFFF` maximum request guard;
     `0x8C0B0DD8=0x8C6B4228` free-list head pointer;

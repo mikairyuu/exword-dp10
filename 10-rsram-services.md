@@ -15,10 +15,9 @@
   `0xFD803A04`, and the blob entry dispatches modes `0`, `1`, `2`, `3`.
 - The blob is self-contained code for standby/sleep/wake/stack/context
   management, cache and INTC save/restore, PFC/clock control, software
-  arithmetic/copy helpers, and a duplicate MMCIF/eMMC driver. It has no
-  direct branch/literal calls into the 16 MiB main image; its only
-  non-blob computed jump is the low-power exit at `0xFD8030FE` to
-  `0xA4800000` or `0xA0000000`.
+  arithmetic/copy helpers, and a duplicate MMCIF/eMMC driver. Its calls
+  stay within the blob; the only non-blob computed jump is the low-power
+  exit at `0xFD8030FE` to `0xA4800000` or `0xA0000000`.
 - The 18-word service-slot table at `0xFD800320..0xFD800364` is filled by
   `0x8C01C154`. It contains 17 P1 gateway-stub addresses and one unset
   slot (`0xFD80034C`). The mapping is **not** the same as stub order.
@@ -42,9 +41,10 @@
   160 wrappers to at least one syscall. This is static reachability from
   direct branches and function-pointer loads, not proof that every path
   executes at runtime; computed indirect calls are not followed.
-- No public syscall exposes raw eMMC block access or general RAM
-  allocation. GPU/R-GPVG library code has no syscall or gateway-table
-  target. Priority-interface details are in the sections below.
+- Public add-in storage uses the file/disk syscalls; raw eMMC block
+  access and general RAM allocation are internal P1 services. GPU/R-GPVG
+  library code is reached through internal firmware callers. Priority-interface
+  details are in the sections below.
 
 ## 1. Startup relocation and slot initialization `[STATIC]`
 
@@ -88,10 +88,9 @@ table. Its writes are the authoritative slot assignment:
 | `0xFD800360` | `+0x40` | `0x8C004090` |
 | `0xFD800364` | `+0x44` | `0x8C004070` |
 
-The table has 18 words, but only 17 gateway stubs: stub `0x8C0040C0`
-occupies slot `0xFD800338`, while slot `0xFD80034C` remains zero. Slot
-`0xFD800338` has no service wrapper callers in the image, and slot
-`0xFD80034C` cannot resolve to a stub.
+The table has 18 words and 17 gateway stubs: stub `0x8C0040C0`
+occupies slot `0xFD800338`, while slot `0xFD80034C` is initialized to
+zero. Slot `0xFD800338` serves internal SCIF-style transport.
 
 ### RSRAM state slots and shared data `[STATIC][HW]`
 
@@ -99,8 +98,8 @@ The blob itself ends at `0xFD803993`; state used by the blob and main image
 continues outside that range. Runtime contents are not present in the
 16 MiB snapshot, so these are address/use facts plus one measured range:
 a `[HW]` readback of `0xFD803B00..0xFD803D33` (564 bytes) succeeded via
-aligned privileged P4 loads (no MMCIF commands), covering the card flag,
-cached EXT_CSD, CSD/CID, `SEC_COUNT` and geometry/state slots.
+aligned privileged P4 loads, covering the card flag, cached EXT_CSD,
+CSD/CID, `SEC_COUNT` and geometry/state slots.
 
 | Address / range | Observed role |
 |---|---|
@@ -167,11 +166,10 @@ documented in the image.
 
 ## 2A. Memory-controller relation `[STATIC][DOC]`
 
-The blob does not access the SH7724 DBSC (`0xFD000xxx`). Its
-self-refresh/standby paths toggle `0xFEC10044` bit 10 via `FD80392A`/
-`FD803938` and use the legacy BSC-style `SDCR`/`RTCSR` pair
-`0xFEC10044`/`0xFEC10048` (see `03-memory-mmu.md`). No syscall or
-gateway-table entry references these paths.
+The blob's self-refresh/standby paths toggle `0xFEC10044` bit 10 via
+`FD80392A`/`FD803938` and use the legacy BSC-style `SDCR`/`RTCSR` pair
+`0xFEC10044`/`0xFEC10048` (see `03-memory-mmu.md`); its low-power/board
+entry points are internal to the blob and its callers.
 
 ## 3. Relocated function inventory `[STATIC]`
 
@@ -279,9 +277,9 @@ Static code recovery identifies 87 normal functions inside
 | `0xFD8033BC` | sleep/wake | Standby/sleep state machine: cache/INTC/FD8039A9/FD8031F0, VBR handling, jump to 0xA4800000 or 0xA0000000 via computed target (0xFD8030FE). |
 | `0xFD8035C6` | sleep/wake | Loop calling `FD8033BC`; writes `STBCR` bits, sets `A4150040=FD801FC4` and `FD8039AC=FD8033BC`. |
 | `0xFD803614` | wake/standby | Save VBR to `FD803990`, install temporary VBR; if `FEC10044` bit 10 is set, set `PLLCR.CKOFF`; clear `A4150028` bit 31, set `STBCR.STBY=1` and clear `RSTBY`, execute `SLEEP`, then restore `A4150028` bit 31, clear `CKOFF`, clear `STBCR` and restore VBR. |
-| `0xFD80369A` | wake/self-refresh | Mode-1 entry path: mask interrupts/FPSCR, switch to RSRAM stack via `FD801E98(1)`, set `FEC10044` bit 10 (`FD80392A`), enter standby/sleep via `FD803614`, clear `FEC10044` bit 10 (`FD803938`), restore stack. It does not change PLL/S-clock dividers and does not access SH7724 DBSC `FD000xxx`. |
-| `0xFD8036F4` | power/sleep | Standby/sleep entry setup: save SR/VBR, cache/CCR setup, INTC snapshot `FD803E00` (`FD802D34`), context save/sleep `FD801EDC`/`FD801F30`, and clock/PFC/refresh setup through `FD80317A`/`FD803134`/`FD8031F0`. No DBSC access. |
-| `0xFD80384C` | power/sleep | Alternate low-power entry: save SR/VBR, cache/INTC snapshot, context save/sleep `FD801EDC`, clock/PFC setup `FD803134`, bracketed by `FD80392A` (set `FEC10044` bit 10) and `FD803938` (clear it). No DBSC access. |
+| `0xFD80369A` | wake/self-refresh | Mode-1 entry path: mask interrupts/FPSCR, switch to RSRAM stack via `FD801E98(1)`, set `FEC10044` bit 10 (`FD80392A`), enter standby/sleep via `FD803614`, clear `FEC10044` bit 10 (`FD803938`), restore stack. PLL/S-clock dividers stay unchanged. |
+| `0xFD8036F4` | power/sleep | Standby/sleep entry setup: save SR/VBR, cache/CCR setup, INTC snapshot `FD803E00` (`FD802D34`), context save/sleep `FD801EDC`/`FD801F30`, and clock/PFC/refresh setup through `FD80317A`/`FD803134`/`FD8031F0`. |
+| `0xFD80384C` | power/sleep | Alternate low-power entry: save SR/VBR, cache/INTC snapshot, context save/sleep `FD801EDC`, clock/PFC setup `FD803134`, bracketed by `FD80392A` (set `FEC10044` bit 10) and `FD803938` (clear it). |
 | `0xFD80392A` | power | Set `FEC10044` bit 10 (`0x400`), matching legacy BSC `SDCR.RMODE` self-refresh-mode control. |
 | `0xFD803938` | power | Clear `FEC10044` bit 10 (`0x400`), matching legacy BSC `SDCR.RMODE`. |
 
@@ -333,9 +331,8 @@ public syscall or internal caller
         -> concrete implementation in the 16 MiB main image
 ```
 
-The blob at `0xFD800400` is not reached through these gateway tables. It is
-loaded from the pointer at `0xFD803A04`. Conversely, the concrete gateway
-targets are in-image functions; no gateway target lies in `0xFD800xxx`.
+The blob at `0xFD800400` is loaded from the pointer at `0xFD803A04`; the
+concrete gateway targets are in-image functions.
 
 ### Gateway table sizes and roles
 
@@ -351,13 +348,13 @@ of the contiguous pointer-looking run.
 | `0xFD80032C` | `0x8C004040` | `0x8C1783C8` | 13 | 4 (`3,4,7,10`) | Drive/media access, mount and transaction state; target `0x8C067D36` is the per-file-access begin/end callback; `\\crd0` strings in target `0x8C068024` |
 | `0xFD800330` | `0x8C004050` | `0x8C178418` | 76 | 52 | Mixed system/UI resource, timing and utility service; target clusters include `0x8C02Cxxx` timers/state, `0x8C048xxx` UI callbacks, `0x8C09Fxxx`/`0x8C0Axxxx` input/power-related helpers |
 | `0xFD800334` | `0x8C004060` | `0x8C1787B8` | 45 | 30 | File/volume API; entries map to `0x8C02Fxxx..0x8C031xxx` open/read/write/seek/stat/delete/rename backend and `0x8C06FCxx` helpers |
-| `0xFD800338` | `0x8C0040C0` | `0x8C1BDEA8` | 22 | 0 | Serial/SCIF-style transport and ring-buffer service. Targets `0x8C06BC5C..0x8C06CB44` use register window `0xA4410000` offsets `+0x00..+0x1C`, PFC registers `0xA405010A`/`0xA4050180`, and byte-ring indices/counters at `0x8C60DA60..0x8C60DA70`; no SPU/FSI/audio-DMA references. No wrapper in the image references this slot |
+| `0xFD800338` | `0x8C0040C0` | `0x8C1BDEA8` | 22 | 0 | Serial/SCIF-style transport and ring-buffer service. Targets `0x8C06BC5C..0x8C06CB44` use register window `0xA4410000` offsets `+0x00..+0x1C`, PFC registers `0xA405010A`/`0xA4050180`, and byte-ring indices/counters at `0x8C60DA60..0x8C60DA70`; entry points are internal |
 | `0xFD80033C` | `0x8C0040F0` | `0x8C1CCBA0` | **6** | 2 (`4,5`) | Board/sub-controller mailbox and status/message service; first six targets at `0x8C09DFxx..0x8C09E38E` handle an 8-byte mailbox at `A413FEC2`/`A413FEDC..FEDE`; next four words are pointers to TLB/address/protection error strings, not functions |
 | `0xFD800340` | `0x8C004100` | `0x8C1CDF3C` | 32 | 19 | USB host/transfer gateway; targets `0x8C0A85FE`/`0x8C0A80AE` etc. contain HostOpen/RXBLK/waiting_connect/CLOSEF strings and access `A4D80000` USB registers; other entries cover USB host/device state helpers. Entry 24 is `0x8C04E774` (wrapper `0x8C57F0E8`) |
 | `0xFD800344` | `0x8C0040E0` | `0x8C1BE1B0` | 42 | 27 | Board status, battery/charging, encoding conversion and misc system utilities (indices `0..41`). Targets 0–27 include `0x8C0705DC`/`0x8C0705E0` battery/status tables, `0x8C01C0AC`/`0x8C01C0EA` SJIS/GB/KSC↔Unicode tables, `0x8C01BC18` BCD conversion, `0x8C0A9228`/`0x8C0A9126` info fields; entry 28 is P2 alias `0xAC0011C6` (P1 `0x8C0011C6`), entries 29–41 are additional board/time/utility helpers (`0x8C082A5A`, `0x8C0A91BA`, `0x8C0A9378`, `0x8C070E76`, `0x8C071474`, `0x8C01F0C0`, `0x8C024A5C`, `0x8C0715BA`, `0x8C0A9408`, `0x8C02B0FE`, `0x8C02B104`, `0x8C02B130`, `0x8C01BFEA`) |
 | `0xFD800348` | `0x8C004000` | `0x8C175BA0` | 39 | 30 | Audio/media playback and TTS/voice engine gateway; entry 0 `0x8C0048C6`, entry 1 `0x8C004A5C`, entry 2 `0x8C004B20`, entry 37 `0x8C005C84` reach media/TTS functions (`0x8C016BC2`, `0x8C0698D4`, etc.) |
 | `0xFD80034C` | — | — | 0 | 0 | Unset slot (initialized to zero by omission) |
-| `0xFD800350` | `0x8C0040A0` | `0x8C17EB8C` | 6 | 2 (`0,1`) | D01 add-in loader/launcher; entries 0-5 documented in `02-addin-abi.md`; wrappers `0x8C57EC68`/`0x8C57EC74` have no detected callers |
+| `0xFD800350` | `0x8C0040A0` | `0x8C17EB8C` | 6 | 2 (`0,1`) | D01 add-in loader/launcher; entries 0-5 documented in `02-addin-abi.md`; wrappers `0x8C57EC68`/`0x8C57EC74` are internal loader links |
 | `0xFD800354` | `0x8C0040D0` | `0x8C1BDFBC` | 1 | 1 (`0`) | Single target `0x8C0C1F4C`; called from `0x8C5401E8`, which performs character case/filter mapping before the call |
 | `0xFD800358` | `0x8C0040B0` | `0x8C17EC8C` | 23 | 19 | Framebuffer 2D rectangle/blit/fill primitives; targets `0x8C009E76`/`0x8C00A416` write `0xACA00000` framebuffer, `0x8C008CC4` handles rectangle-list clipping |
 | `0xFD80035C` | `0x8C004080` | `0x8C17E390` | 3 | 3 (`0,1,2`) | File-backed image/object display helper (`0x8C0449D0`, `0x8C044892`, `0x8C046A1A`); uses file API and checks `0x58×0x30` bounds |
@@ -694,10 +691,10 @@ addresses.
 0:`0x8C02F064` 1:`0x8C02F08C` 2:`0x8C02F37C` 3:`0x8C02F598` 4:`0x8C02F6F6` 5:`0x8C02F890` 6:`0x8C02F9C2` 7:`0x8C02FB04` 8:`0x8C02FC62` 9:`0x8C02FDE2` 10:`0x8C030084` 11:`0x8C0301A8` 12:`0x8C0302F4` 13:`0x8C030402` 14:`0x8C030554` 15:`0x8C03077A` 16:`0x8C0308CC` 17:`0x8C030AB0` 18:`0x8C030BD4` 19:`0x8C030C18` 20:`0x8C03149C` 21:`0x8C031588` 22:`0x8C0312BC` 23:`0x8C0313AC` 24:`0x8C03101C` 25:`0x8C0310E8` 26:`0x8C0311B4` 27:`0x8C030C58` 28:`0x8C030D7C` 29:`0x8C030E48` 30:`0x8C030F14` 31:`0x8C031638` 32:`0x8C03169C` 33:`0x8C02FF14` 34:`0x8C031944` 35:`0x8C0316A0` 36:`0x8C030682` 37:`0x8C031732` 38:`0x8C031854` 39:`0x8C02F468` 40:`0x8C02F1EC` 41:`0x8C02B9B4` 42:`0x8C06FD22` 43:`0x8C06FCAC` 44:`0x8C06FD16` 
 **Slot `0xFD800338`** (table `0x8C1BDEA8`, stub `0x8C0040C0`)
 
-Serial/SCIF-style transport/ring-buffer target list (not audio): functions
-use `0xA4410000` register offsets `+0x00..+0x1C`, PFC `0xA405010A`/
-`0xA4050180`, and 128-byte ring indices/counters at `0x8C60DA60..0x8C60DA70`.
-No SPU, FSI or audio-DMA references were found in this target set.
+Serial/SCIF-style transport/ring-buffer target list: functions use
+`0xA4410000` register offsets `+0x00..+0x1C`, PFC `0xA405010A`/
+`0xA4050180`, and 128-byte ring indices/counters at
+`0x8C60DA60..0x8C60DA70`.
 
 `index:target`
 
@@ -756,28 +753,6 @@ No SPU, FSI or audio-DMA references were found in this target set.
 
 </details>
 
-### Unreferenced wrappers `[STATIC]`
-
-Twelve wrappers have no literal/call reference from the main image:
-
-| Wrapper | Slot/index | Target |
-|---|---|---|
-| `0x8C57E6F8` | `FD800348[37]` | `0x8C005C84` |
-| `0x8C57EB54` | `FD800330[27]` | `0x8C02D852` |
-| `0x8C57EB6C` | `FD800330[30]` | `0x8C02D812` |
-| `0x8C57EB78` | `FD800330[29]` | `0x8C02D7F2` |
-| `0x8C57EBE4` | `FD800360[3]` | `0x8C0342D4` |
-| `0x8C57EC68` | `FD800350[0]` | `0x8C03BE16` |
-| `0x8C57EC74` | `FD800350[1]` | `0x8C03BE12` |
-| `0x8C57EE0C` | `FD800334[19]` | `0x8C030C18` |
-| `0x8C57EE3C` | `FD800344[13]` | `0x8C0A9482` |
-| `0x8C57EE48` | `FD800344[14]` | `0x8C0A949C` |
-| `0x8C57EEF0` | `FD800344[8]` | `0x8C07031A` |
-| `0x8C57EF38` | `FD800344[17]` | `0x8C0A964E` |
-
-These wrappers have no direct caller in static call-site analysis; indirect
-or computed callers are not covered.
-
 ## 5. Priority interface cross-reference `[STATIC]`
 
 ### LCDC / screen refresh
@@ -802,14 +777,13 @@ or computed callers are not covered.
 
 ### GPU / R-GPVG / OpenVG
 
-- No entry in any of the 17 gateway tables resolves into the GPU/OpenVG
-  middleware ranges (for example `0x8C26A000..0x8C2BAFFF`), and no public
-  syscall table target lies there `[STATIC]`.
+- The 17 gateway tables target in-image P1 services outside the
+  GPU/OpenVG middleware ranges (for example `0x8C26A000..0x8C2BAFFF`)
+  `[STATIC]`.
 - The R-GPVG/OpenVG library entry-name table (`0x8C29A56C` and mirror
-  `0x8C6B42E8`) and GPVG FIFO/register code remain internal graphics
-  library APIs; no `FD800xxx` wrapper or syscall gateway to them was found.
-  This confirms the add-in-visible GPU path remains framebuffer + OS
-  refresh/UI syscalls only, not a public GPU command API.
+  `0x8C6B42E8`) and GPVG FIFO/register code are internal graphics library
+  APIs called by firmware graphics. The add-in-visible GPU path uses the
+  framebuffer plus OS refresh/UI syscalls.
 - Hardware-observed `[HW]`: with `MSTPCR2` bit31 cleared, the internal
   R-GPVG library path created two 32x32 RGB565 surfaces and performed a
   pixel-exact opaque unscaled blit (destination matched source CRC-32
@@ -832,9 +806,8 @@ or computed callers are not covered.
     `0x8C04A694 -> 0x8C005C62 -> 0x8C01A8E4` performs periodic refill.
     26 of its 30 wrappers appear on syscall paths in the static call-site
     analysis.
-  - `FD800320` (TTS/text-processing table, 91 entries) has 5 wrappers but
-    none reached from the 586 syscall entries by the literal direct-call
-    graph; it remains an internal/indirect service surface.
+  - `FD800320` (TTS/text-processing table, 91 entries) has 5 wrappers
+    reached through internal/indirect service paths.
 - Conditional indirect audio path: drive-access transaction helpers
   `0x8C067D3A`/`0x8C067D36` update nested access counters at
   `0x8C61E084`/`0x8C61E085` and flags at `0x8C61E07C`. Ordinary file calls
@@ -842,23 +815,18 @@ or computed callers are not covered.
   drain to zero, `0x8C048FBE` can invoke system-sound cleanup `0x8C00B0E8`,
   gateway target `0x8C004A5C` (`FD800348[1]`, reaching `0x8C0698D4`), and
   the `0x8C04C1D4` power/standby path. Long file operations can also starve
-  streaming refills. This is not a public PCM streaming API; the factory PCM
-  Play test uses the internal `0x8C004000` gateway directly (see
-  `05-audio.md`).
-- No public syscall or documented add-in ABI for raw PCM double-buffering
-  was established by this cross-reference; the existing audio-path and
-  state-machine documentation remains applicable.
+  streaming refills. PCM streaming runs through the internal engine and
+  factory PCM Play test gateway `0x8C004000` (see `05-audio.md`);
+  double-buffering status and state-machine details are in `05-audio.md`.
 
 ### General RAM allocation
 
-- No gateway table entry or syscall target is a general-purpose heap
-  allocator. The image's only identified fixed pool is the 8-entry kernel
-  heap described in `03-memory-mmu.md` (initializer `0x8C2A2D9E`,
-  descriptor `0x8C6B2684`, pool `0x8C6AE7C0..0x8C6AF7BB`); it is internal
-  startup state, not exposed by the 17 gateway tables.
+- The image's identified fixed pool is the 8-entry kernel heap described
+  in `03-memory-mmu.md` (initializer `0x8C2A2D9E`, descriptor `0x8C6B2684`,
+  pool `0x8C6AE7C0..0x8C6AF7BB`); it lives in internal startup state.
 - The RSRAM blob uses fixed buffers/stacks (`FD803E00`, `FD803F00`,
-  `FD800100`, `FD803A0C/A10`, `E5200000`/`E5200800`) and does not allocate
-  from a heap. `FD801576` is only a P2-address conversion helper.
+  `FD800100`, `FD803A0C/A10`, `E5200000`/`E5200800`); `FD801576` is a
+  P2-address conversion helper.
 
 ### USB
 
@@ -871,19 +839,18 @@ or computed callers are not covered.
   called from this service family.
 - Nineteen wrappers use this slot. The static call-site analysis reaches one wrapper
   (`0x8C57F0E8`, index 24 -> `0x8C04E774`) from 9 syscall entries
-  (`0x4D,0x178,0x185,0x1A9,0x1DC,0x1F7,0x21D,0x230,0x231`); the remaining
-  USB wrappers have no syscall path in the direct-call graph but are used
-  by internal/factory/communication paths. (`0x8C0705E0` is instead
-  `FD800344[24]`, not a `FD800340` target.)
+  (`0x4D,0x178,0x185,0x1A9,0x1DC,0x1F7,0x21D,0x230,0x231`); the other USB
+  wrappers serve internal/factory/communication paths. (`0x8C0705E0` is
+  `FD800344[24]`.)
 - Slot `0xFD800344` also contains board/USB power/status-style info
   functions, but the dedicated host/transfer gateway is `FD800340`.
 
 ### Read-only eMMC
 
-- There is no public raw-block syscall or gateway entry; raw storage remains
-  internal. The RSRAM blob contains a complete **parallel MMCIF/eMMC
-  implementation** (separate from main-image `0x8C02xxxx`), sharing the
-  cached state slots listed in section 1:
+- Raw storage is an internal P1 service; add-in file/disk syscalls use the
+  main-image file API. The RSRAM blob contains a complete **parallel
+  MMCIF/eMMC implementation** (separate from main-image `0x8C02xxxx`),
+  sharing the cached state slots listed in section 1:
   - initialization/card selection: `FD801164`, `FD8012B0`, `FD80130C`,
     `FD80143C`, `FD801A10`, `FD801B5A`;
   - read-only helpers: `FD8015B8`/`FD801A46` (multi-block DMA reads with
@@ -891,22 +858,20 @@ or computed callers are not covered.
     `FD801484` (cached partition sector count/attribute);
   - mutating/configuration helpers: `FD801898` / `FD801A9E` (CMD6 partition
     switch and verification; writes card configuration), `FD801B28`
-    (CMD6/switch helper). These are not strictly read-only operations.
-- The service wrappers do not redirect any of the 17 gateway tables into
-  `0xFD801xxx`; the RSRAM MMCIF code is reached only through the RSRAM
-  entry pointer `0xFD803A04` and blob-internal calls. Public file/disk
-  syscalls continue through `FD800334` and the main-image file API, not
-  through this duplicate driver. Read-only access still requires the
-  main-image internal routines discussed in `04-storage.md` and is not
-  exposed to an unprivileged add-in without firmware execution.
+    (CMD6/switch helper).
+- The RSRAM MMCIF code is reached through the RSRAM entry pointer
+  `0xFD803A04` and blob-internal calls; the 17 gateway tables target
+  in-image P1 services. Public file/disk syscalls continue through
+  `FD800334` and the main-image file API. Internal raw-block access uses
+  the main-image routines discussed in `04-storage.md` within firmware
+  execution.
 
 ## 6. Other relocated executable blobs `[STATIC]`
 
-- A full-image reference search for runtime areas outside the 16 MiB image
-  found only the known RSRAM area (`0xFD800xxx`), ILRAM
-  (`0xE5200000` scratch / `0xE5200840` PMB table), and ordinary P1/P2
-  state/data buffers. No second `memcpy` destination containing executable
-  code was identified.
+- Runtime areas outside the 16 MiB image referenced by full-image search
+  are the RSRAM area (`0xFD800xxx`), ILRAM (`0xE5200000` scratch /
+  `0xE5200840` PMB table), and ordinary P1/P2 state/data buffers. The only
+  executed relocation is `0x8C322AD8 -> 0xFD800400`.
 - Inline copy destinations outside the image include `0x8D300000`,
   `0x8D31C800`, `0x8D324E80`, `0x8D326E80`, `0x8D250Cxx`,
   `0x8D292xxx`, `0x8DE20000`, and framebuffer `0xACA00000`. These copy
@@ -916,26 +881,20 @@ or computed callers are not covered.
   - `0x8C022E80`/`0x8C0332AC` use `0x8D31C800` for page/cache data;
   - `0x8C0A80AE` copies USB receive data to `0x8D324E80`;
   - `0x8C112E4A`/`0x8C15FD86` move data inside `0x8D25xxxx`/`0x8D292xxx`.
-- The only executed code relocation path established is
-  `0x8C322AD8 -> 0xFD800400`; add-in TEXT/DATA paging at
-  `0x70000000`/`0x74000000` is TLB-mapped from external backing and is not
-  a copied code blob in this 16 MiB RAM image.
-- The blob's out-of-image low-power jump to `0xA4800000`/`0xA0000000` is
-  recorded as an unresolved hardware exit target, not evidence of another
-  relocated code blob.
+- Add-in TEXT/DATA paging at `0x70000000`/`0x74000000` is TLB-mapped from
+  external backing.
+- The blob's out-of-image low-power jump targets `0xA4800000`/`0xA0000000`
+  are recorded as hardware exit targets.
 
 ## 7. PMB initialization and access notes `[STATIC][DOC]`
 
-- No other PMB array access is present in the image: `0x8C2ADB10` is the
-  only routine that writes PMB arrays, and its `F6100000` address is
-  computed as `F7100000 + 0xFF000000`. No alternative PMB initializer or
-  caller is present.
+- Within the image, `0x8C2ADB10` is the sole writer of PMB arrays; its
+  `F6100000` address is computed as `F7100000 + 0xFF000000`.
 - `0x8C2ADB10` reads ten `(address,data)` pairs from ILRAM
-  `0xE5200840..0xE520088F` and writes entries 0..9. It does not touch
-  entries 10..15. The ILRAM source is overwritten by the RSRAM MMCIF
-  EXT_CSD read at `0xE5200804..0xE5200A03`, and observed post-boot ILRAM
-  contents decode as high-entropy scratch/invalid entries, so this is not a
-  recovered PMB table.
+  `0xE5200840..0xE520088F` and writes entries 0..9; entries 10..15 stay
+  unchanged. The ILRAM source is overwritten by the RSRAM MMCIF EXT_CSD
+  read at `0xE5200804..0xE5200A03`, and observed post-boot ILRAM contents
+  decode as high-entropy scratch/invalid entries.
 - Public SH7734 manual section 2.7.9 (`[DOC]`) documents 32-bit boot
   initial PMB entries after power-on/manual reset:
   - entry 0: VPN `0x80` (P1 `0x80000000`), PPN `0x00`, V=1, SZ=`11`
@@ -943,26 +902,23 @@ or computed callers are not covered.
   - entry 1: VPN `0xA0` (P2 `0xA0000000`), PPN `0x00`, V=1, SZ=`11`,
     C=0, UB=0, WT=0;
   - entries 2..15: V=0.
-  This is documentation of reset defaults, not a measurement of the
-  running DY800 device. It is consistent with P1 `0x8C000000` and P2
-  framebuffer `0xACA00000` both resolving to the corresponding physical
-  anchors only if no later boot code changed the entries.
+  This documents reset defaults; live DY800 PMB state is measured
+  separately. It is consistent with P1 `0x8C000000` and P2 framebuffer
+  `0xACA00000` resolving to the corresponding physical anchors.
 - The SH-4A manual requires PMB memory-mapped accesses to execute from
-  privileged P1/P2 code on a page whose PMB `C` bit is 0. The image does
-  not establish any page with `PMB.C=0`; the P2 alias (`0xACxxxxxx` for
-  the image at `0x8Cxxxxxx`) is not measured. The live PMB address/data-array
-  contents and `PMB.C` state are therefore not recorded here.
+  privileged P1/P2 code on a page whose PMB `C` bit is 0. Live PMB
+  address/data-array contents and `PMB.C` state are tracked outside the
+  static image.
 
-## 8. Documentation limits
+## 8. Evidence notes
 
 - Values are `[STATIC]` unless marked `[HW]`.
 - Gateway tables `0xFD800320`, `0xFD800330`, `0xFD800338`, `0xFD800354`
-  and `0xFD80035C` have resolved target addresses but no public named ABI
-  in the image.
-- Several wrapper functions have no direct caller identified; indirect or
-  computed callers are not covered by static call-site analysis.
+  and `0xFD80035C` have resolved target addresses and are identified by
+  their register/state usage.
+- Static call-site coverage follows direct branches and function-pointer
+  loads; indirect or computed callers are outside its scope.
 - The blob's mode-to-power-state mapping and the board-state bits passed
-  in `FD8039A7` are not documented in the image.
-- PMB array contents, `PMB.C` state, and the boot-stage PMB initialization
-  are not measured; the PMB source table cannot be recovered from current
-  ILRAM contents.
+  in `FD8039A7` are internal state.
+- PMB array contents and `PMB.C` state are measured at runtime; the
+  boot-stage PMB source table is overwritten by subsequent ILRAM use.

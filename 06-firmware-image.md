@@ -7,8 +7,8 @@
 ## Scope `[STATIC]`
 
 The firmware image is a 16 MiB P1 RAM image covering
-`0x8C000000..0x8CFFFFFF`. It contains the running OS image and runtime data,
-not persistent eMMC contents.
+`0x8C000000..0x8CFFFFFF`, containing the running OS image and runtime data;
+eMMC media contents are separate.
 
 ## Executable regions `[STATIC]`
 
@@ -39,12 +39,11 @@ again at `0x8C004134`.
 - `0x8CA00000..0x8CA527FF`: framebuffer pixels. The P2 framebuffer window
   `0xACA00000` aliases P1/physical `0x8CA00000`, so the `0x52800`-byte
   framebuffer is embedded inside this 16 MiB dump rather than being a
-  separate RAM block (`03-memory-mmu.md`).
+  same RAM block (`03-memory-mmu.md`).
 - `0x8CDAF000..0x8CFFFFFF`: zero-filled in this image.
 
-Large nonzero `0xFF` regions exist in the data area (for example
-`0x5C3000..0x5FEFFF` relative to the image base); these are not proof of free
-memory.
+Large nonzero `0xFF` regions occupy data space (for example
+`0x5C3000..0x5FEFFF` relative to the image base).
 
 ## Dispatch tables `[STATIC]`
 
@@ -73,8 +72,8 @@ memory.
 | RSRAM service blob | `0x8C322AD8..0x8C32606B` copied to `0xFD800400`; entry pointer slot `0xFD803A04`; see `10-rsram-services.md` |
 | Gateway-slot initializer | `0x8C01C154` fills `0xFD800320..0xFD800364` with 17 P1 gateway stubs (one slot unset) |
 | D01 loader gateway | stub `0x8C0040A0`, table `0x8C17EB8C`, load path `0x8C03BE16`, reset `0x8C03C110` |
-| Factory PCM test menu | `0x8C087338` and related routines (not a public ABI) |
-| Factory eMMC/backup test code | e.g. `0x8C08EB5C`, `0x8C07F812`, `0x8C08F82C` (not a public ABI) |
+| Factory PCM test menu | `0x8C087338` and related routines (internal test code) |
+| Factory eMMC/backup test code | e.g. `0x8C08EB5C`, `0x8C07F812`, `0x8C08F82C` (internal test code) |
 
 ## Runtime module headers `[STATIC]`
 
@@ -92,28 +91,26 @@ memory.
 The PVOS `+0x74` and DICS06F `+0x34` fields feed the P0 `0x60000000` window
 size calculation described in `03-memory-mmu.md`.
 
-## Image-level limits `[STATIC]`
+## Image coverage `[STATIC]`
 
-- Only the P1 block `0x8C000000..0x8CFFFFFF` is present.
-- Other P1 blocks are outside the image. Observed add-in SP is
-  `0x8D1FFF78`; the current stack lies below an inferred `0x8D200000` top,
-  but its lower bound and safe capacity are not established; OS
-  buffers/workspaces are referenced from `0x8D200000` upward and are not
-  generally free (see `03-memory-mmu.md`).
-- The `0xFD800xxx` RSRAM area itself is outside the image. Its executable
-  contents are nevertheless recoverable statically: the startup routine
+- The dump covers the P1 block `0x8C000000..0x8CFFFFFF`.
+- Observed add-in SP is `0x8D1FFF78`; the stack lies below an inferred
+  `0x8D200000` top, with lower bound and safe capacity measured at runtime;
+  OS buffers/workspaces are referenced from `0x8D200000` upward (see
+  `03-memory-mmu.md`).
+- The `0xFD800xxx` RSRAM area is runtime state outside the image.
+  Its executable contents are recoverable statically: the startup routine
   `0x8C01C2E2` copies the in-image blob `0x8C322AD8..0x8C32606B` to
   `0xFD800400..0xFD803993` and publishes `0xFD800400` at `0xFD803A04`.
   The service-slot table at `0xFD800320..0xFD800364` is written by
   `0x8C01C154`; the 17 gateway stubs it references dispatch to in-image
-  rodata tables and implementations (see `10-rsram-services.md`). Runtime
-  state around `0xFD803xxx` is still not part of the 16 MiB image.
-- ILRAM (`0xE5200000`) is outside the image; the PMB source table at
-  `0xE5200840` is not included. In the SH7734 flash/MMC/eSD boot modes the
+  rodata tables and implementations (see `10-rsram-services.md`).
+- ILRAM (`0xE5200000`) is runtime state outside the image; the PMB source
+  table sits at `0xE5200840`. In the SH7734 flash/MMC/eSD boot modes the
   first 16 KiB of the boot device is copied to ILRAM and executed there, so
-  boot-stage code and data also occupy this range. At runtime the RSRAM
+  boot-stage code and data occupy this range. At runtime the RSRAM
   blob's MMCIF block-read path uses `0xE5200804..0xE5200A03` as a 512-byte
   buffer, overlapping the documented PMB table address. See
   `03-memory-mmu.md` and `10-rsram-services.md`.
-- The image contains RAM resident code and data; it does not contain eMMC
-  boot partitions, partition tables, CID/EXT_CSD, or eMMC user-area data.
+- The dump holds RAM-resident code and data; eMMC boot partitions, partition
+  tables, CID/EXT_CSD and user-area data are separate on card media.

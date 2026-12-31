@@ -46,8 +46,8 @@ Header fields:
 - Loader backing buffers are fixed in the image: the D01 file buffer at
   `0x8C9D8000` has a nominal `0x20000`-byte span but overlaps OS scratch at
   `0x8C9E0000..`; the conservative overlap-free file limit is `0x8000` bytes,
-  and DATA backing `0x8C9D0000` is `0x8000` bytes. No public add-in call
-  relocates or enlarges either backing buffer. The TLB fault handler maps
+  and DATA backing `0x8C9D0000` is `0x8000` bytes. The loader keeps these
+  backing buffers fixed. The TLB fault handler maps
   TEXT pages from the file-backing pointer with offset mask `0x01FFE000`
   and DATA pages from the DATA-backing pointer with mask `0x001FE000`;
   addresses outside the loader-recorded `[base, end)` ranges are not mapped
@@ -65,11 +65,10 @@ Header fields:
   TEXT and `0x8000` bytes of DATA backed by the fixed buffers above. Exceeding
   those sizes cannot be done safely by changing header bases alone: the load
   size arguments and backing buffers remain the ones used by the launcher,
-  and no supported add-in API changes loader state, TLB mappings, or the
-  backing-buffer layout. Keeping code/data within the standard windows and
-  placing large data buffers in a separately validated P1 RAM region is the
-  only non-loader-modifying route currently identified; P1 RAM ownership is
-  unestablished (`03-memory-mmu.md`).
+  and loader state, TLB mappings and backing-buffer layout stay fixed.
+  Keeping code/data within the standard windows and placing large data
+  buffers in a separately validated P1 RAM region preserves the loader
+  windows; P1 RAM ownership is tracked in `03-memory-mmu.md`.
 - Add-in package metadata consists of `diction.htm`, `infodp3.htm` through
   `infodp15.htm`, `infogt3.htm` through `infogt15.htm`, empty `fileinfo.cji`,
   and one `<name>.d01`. `infogt*.htm` references the add-in payload with
@@ -219,8 +218,8 @@ nop
   nop
   ```
 
-- Stubs are internal P1 dispatch gates with no bounds metadata; all 17
-  tables have been resolved to in-image rodata and code targets. The
+- Stubs are internal P1 dispatch gates; all 17 tables have been resolved
+  to in-image rodata and code targets. The
   logical table total is 546 entries (`10-rsram-services.md`).
 - Stub assignment is through the RSRAM service-slot table
   `0xFD800320..0xFD800364`, initialized by `0x8C01C154`; it has 18 words,
@@ -243,8 +242,8 @@ nop
 - `VBR` in firmware: `0x8C0B2808`.
 - General handlers at `0x8C0B2908` and `0x8C0B2C08` save `SSR`, `SPC`,
   `FPSCR`, `PR` and banked integer registers, and restore them through the
-  epilogue at `0x8C0B2E92`; they do not save or restore the FPU register
-  banks `FR0..FR15`/`XF0..XF15`. They read `TRA` (`0xFF000020`) and
+  epilogue at `0x8C0B2E92`; FPU register banks `FR0..FR15`/`XF0..XF15`
+  remain outside the saved frame. They read `TRA` (`0xFF000020`) and
   `EXPEVT` (`0xFF000024`), handle exception code `0x160` (`TRAPA`) by using
   `TRA` as an index, adjust `SPC`/`SSR`, and return via `RTE`. `[STATIC]`
 - Multiple firmware file, display, audio and memory service paths save the

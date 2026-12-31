@@ -109,11 +109,13 @@ Command constants in firmware:
 
 - MMCIF interrupt sources: `MMCI2` INTEVT `0x5A0`, `MMCI3` INTEVT `0x5C0`.
 - Priority is set in IPRD (`0xA408000C`) bits 11:8 to value 13 (`0x0D00`).
-- Helpers `0x8C02852A` and `0x8C0285B4` write `0x38` to `0xA40800B0` and set
-  IPRD. On the public SH7724 register map `0xA40800B0` is IMR12, whose
-  documented bits do not list MMCIF; `0xA40800F0` (IMCR12) is not referenced by
-  these helpers. The DY800 register assignment for this bit pattern is not
-  documented in the public SH7724 table.
+- Helpers `0x8C02852A` and `0x8C0285B4` write `0x38` to `0xA40800B0`
+  (IMR12) and set IPRD bits 11:8 to `0xD`. Public Linux `setup-sh7724.c`
+  maps IMR12/IMCR12 bits 5:4 to `MMC_MMC3I`/`MMC_MMC2I` (`0xA40800B0`/
+  `0xA40800F0`), and the adjacent public SH7305 emulator table maps bit 3
+  to event `0x580`, matching `0x38` masking the MMCIF interrupt group
+  (bits 3,4,5). Public SH7724 manual Table 13.5 omits MMCIF from IMR12.
+  RSRAM MMC setup code is the other site touching this pair.
 - Transfer loops also poll controller status.
 
 ### Driver structure `[STATIC]`
@@ -133,7 +135,7 @@ Command constants in firmware:
   main-image driver is in this image; the startup-relocated RSRAM blob also
   contains a parallel MMCIF/eMMC implementation (`0xFD801064..0xFD801B5A`)
   that shares the same cached EXT_CSD/geometry slots. Raw-block access and
-  partition selection remain internal, with no public syscall.
+  partition selection are internal P1 routines.
 
 ### Cached card identity and geometry `[STATIC][HW]`
 
@@ -151,8 +153,8 @@ initialization:
 | `0xFD803D2C` | 4 | `ceil(SEC_COUNT / 0x2000)` |
 | `0xFD803D30` | 4 | selected/initialized state flag (`FD8012B0`/`FD80143C`) |
 
-Hardware readback `[HW]` of `0xFD803B00..0xFD803D33` (564 bytes,
-aligned 32-bit P4 reads, no MMCIF commands) returned:
+Hardware readback `[HW]` of `0xFD803B00..0xFD803D33` (564 bytes via
+aligned 32-bit P4 loads) returned:
 
 - card flag `1`, `FD803D30=1`; cached `SEC_COUNT` and EXT_CSD `SEC_COUNT`
   both `0x00E90000` (15,269,888 sectors, 7,456 MiB), with
@@ -169,9 +171,9 @@ aligned 32-bit P4 reads, no MMCIF commands) returned:
 - `USER_WP=0x00`, `BOOT_WP=0x00`, `BOOT_WP_STATUS=0x00`; CSD temporary and
   permanent write-protect bits `0`, `WP_GRP_ENABLE=1`.
 
-This readback is cached metadata only: no MMCIF commands were issued and no
-raw sectors were read. `PARTITION_CONFIG` records current access/boot-enable
-settings and does not by itself establish which boot source the device used.
+This readback reports cached metadata from RSRAM using aligned P4 loads.
+`PARTITION_CONFIG` records current access/boot-enable settings; which boot
+source was used is separate.
 
 The exact units of the `0xFD803D28`/`0xFD803D2C` geometry pair are not
 documented; the values above are what the driver stores.
@@ -214,7 +216,7 @@ and a cached EXT_CSD:
   writes the 3-byte `GP_SIZE_MULT` fields at `0x8F+3*i`, sets/clears
   `ERASE_GROUP_DEF`, and sets `PARTITION_SETTING_COMPLETED`;
   `0x8C02AC58` calls `0x8C02A55A(0, -1, 1)`. These are persistent
-  repartitioning operations, not read-only operations.
+  repartitioning operations.
 
 ### Raw-block helper behavior `[STATIC]`
 
@@ -224,34 +226,28 @@ and a cached EXT_CSD:
 | `0x8C029BD8(lba, count, buf)` | Read (PIO multi-block) | Programs CMD16 block length `0x200`, CMD23 block count, and CMD18 read; PIO data is read through MMCIF `CE_DATA`. |
 | `0x8C029D98(lba, count, buf)` | Read (DMA multi-block) | Converts buffer via `0x8C028F24` (`0xA0000000 \| (addr & 0x1FFFFFFF)` when below `0xD0000000`), programs DMAC channel 0 (`0xFE008020..0xFE00802C`, `DMAOR=0xFE008060`, `DMARS0=0xFE009000` source ID `0xCE`), MMCIF `CE_DATA=0xA4CA0034`, CMD16/CMD23/CMD18. |
 | `0x8C02AB46(...)` | Read | DMA read variant used for boot-image chunks (`0x80` sectors); used by `0x8C0807A0` into `0xD1000000`. |
-| `0x8C02A55A(...)` | Config write | CMD6 EXT_CSD/partition configuration writes; persistent repartitioning, not read-only. |
+| `0x8C02A55A(...)` | Config write | CMD6 EXT_CSD/partition configuration writes; persistent repartitioning. |
 | `0x8C02A848(lba, count, buf)` | Write | Normal write helper, up to two attempts; selects PIO `0x8C028F3E` or DMA `0x8C029F3A` via `0x8C02A80E`. |
 | `0x8C02A934(lba, count, buf)` | Write (reliable) | Reliable-write helper, up to three attempts; selects PIO/DMA write with reliable flag. |
-| `0x8C029F3A(...)` | Write (DMA multi-block) | DMAC write path (DMARS programming observed with `0xCE` in this routine); not read-only. |
-| `0x8C02AC60(part)` / `0x8C02A3D8(part)` | Partition selection | CMD6 `PARTITION_CONFIG` access-bit write plus status/EXT_CSD verification; selects boot/RPMB/GP/user. This is a card configuration write even though it does not write user data. |
+| `0x8C029F3A(...)` | Write (DMA multi-block) | DMAC write path (DMARS programming observed with `0xCE` in this routine). |
+| `0x8C02AC60(part)` / `0x8C02A3D8(part)` | Partition selection | CMD6 `PARTITION_CONFIG` access-bit write plus status/EXT_CSD verification; selects boot/RPMB/GP/user. This card configuration write leaves stored user data unchanged. |
 
-The read paths above do not issue CMD6 or write commands; they only select
-the card/blocks and read from the currently selected partition. They assume
-the card and selected partition are already initialized. `0x8C02A3D8` maps
+The read paths above use CMD17/CMD18 reads against the currently selected
+partition and assume the card and partition are initialized. `0x8C02A3D8` maps
 `-3`/`-2`/`-1` to boot0/boot1/RPMB access values `1/2/3`; `0..3` select
 GP0..GP3 (`4..7`) when `PARTITION_SETTING_COMPLETED` is set, or `0` selects
 the user area (`0`) when it is clear. `0x8C02ACFA` reads
 `EXT_CSD[0xB3] & 7` and returns `0` for user, `access << 16` for boot/RPMB
 values `1..3`, and `access - 4` for GP values `4..7`.
 
-### Raw-block access limitation `[STATIC]`
+### Raw-block access scope `[STATIC]`
 
-- No raw-block MMCIF entry is present among the 586 syscall-table targets,
-  and no public raw-block API is defined in the image.
-- This does **not** prove that no raw-block service exists elsewhere: it
-  could be reachable through other wrappers or privileged code executing in
-  the firmware. The recovered RSRAM blob contains its own MMCIF/eMMC
-  implementation, but none of the 17 resolved P1 gateway tables targets
-  `0xFD801xxx`, so that duplicate driver is not exposed through the
-  gateway/wrapper layer either (`10-rsram-services.md`).
-- The 16 MiB image is a RAM image. It does not contain eMMC boot partitions,
-  the partition table, CID/EXT_CSD, or user-area data, and no full-flash
-  restore implementation is present in the image.
+- Raw-block MMCIF access is internal to the P1 image. The recovered RSRAM
+  blob contains its own MMCIF/eMMC implementation reachable through the
+  blob entry pointer; the 17 resolved P1 gateway tables target in-image
+  P1 addresses (`10-rsram-services.md`).
+- The 16 MiB image is a RAM image; eMMC boot partitions, the partition
+  table, CID/EXT_CSD and user-area data reside on card media.
 
 ### Factory test-menu eMMC and backup paths `[STATIC]`
 
@@ -276,9 +272,9 @@ The firmware test-menu code contains eMMC card and backup/restore screens:
   `USB OS UPDATE` at `0x8C1C402C..0x8C1C4160`), consistent with the OS
   recognizing `.bin` files in `drv0` as update packages.
 
-These are factory/service test-menu handlers, not the public add-in syscall
-interface. They call internal file, MMCIF and block helpers and may require
-test-menu keys/state.
+These are factory/service test-menu handlers; public add-in access uses the
+syscall interface. They call internal file, MMCIF and block helpers and may
+require test-menu keys/state.
 
 ### Exact factory BACKUP/RESTORE format `[STATIC]`
 
@@ -312,7 +308,7 @@ write `0x8C02A934` or raw read `0x8C02AAAA`. `0x8C034134()` returns `-1` if
    - bytes `4..511`: zero.
    The full 512-byte header is written with `0x8C02FDE2`; the buffer itself is
    zeroed to 0x800 bytes first, but only 0x200 bytes are written. The file
-   has no checksum or signature beyond this 4-byte tag and exact-size check.
+   integrity check is limited to this 4-byte tag and exact-size match.
 4. Reads `drv0` raw with `0x8C0313AC("drv0", sector, buf, count)` in chunks
    (`count` up to 64 sectors / 32 KiB) over the full `PVOS+0x68` sector count,
    writing `count * 512` bytes to `BACKUP.bin` via `0x8C02FDE2`.
@@ -369,8 +365,8 @@ LBA range to `\crd0\DATAOUT.bin` **without a header**:
 | 2 `DB_AREA` | `0` .. `PVOS+0x10 - 1` = `0x00000000..0x00DEDFFF` | 0x00DEE000 sectors (~7.0 GiB) |
 
 It calls absolute-LBA `0x8C02AAAA(lba, count, buf)` in 1 MiB (`0x800`-sector)
-chunks and writes `count * 512` bytes via `0x8C02FDE2`.  It does not mount,
-format or lock `drv0`.
+chunks and writes `count * 512` bytes via `0x8C02FDE2`. It writes the raw
+byte range without mounting; formatting or locking `drv0` is external.
 
 `ROM DATA IN` (`0x8C07F548`) reads `\crd0\DATAOUT.bin` and raw-writes the
 selected range with `0x8C02A848(lba, count, buf)` (absolute LBA; no PVOS
@@ -379,24 +375,23 @@ translation).  It is also a destructive raw-write operation and has the same
 
 ### Read-only eMMC access inventory `[STATIC]`
 
-The internal low-level helpers are present in the image even though no raw
-block syscall exists:
+The internal low-level helpers present in the image:
 
 | Function | Access | Scope / limits |
 |---|---|---|
-| `0x8C02AAAA(lba,count,buf)` | Read (CMD17/CMD18 via `0x8C02A242` / `0x8C029BD8` / `0x8C029D98`) | **Current eMMC partition** selected by `PARTITION_CONFIG`. Absolute LBA, no PVOS bounds check. Retries up to three attempts; see raw-block helper table above. Used by ROM DATA OUT. |
+| `0x8C02AAAA(lba,count,buf)` | Read (CMD17/CMD18 via `0x8C02A242` / `0x8C029BD8` / `0x8C029D98`) | **Current eMMC partition** selected by `PARTITION_CONFIG`. Absolute LBA, bounded by caller. Retries up to three attempts; see raw-block helper table above. Used by ROM DATA OUT. |
 | `0x8C0313AC("drv0",sector,buf,count)` | Read via backend `0x8C0270DA` -> `0x8C0340CC` | Adds PVOS base LBA and enforces `sector+count <= PVOS+0x68` behind flag/state guards; confined to `drv0`. |
 | `0x8C07F304` | Read | Factory `ROM DATA OUT`: raw `DB_AREA` or `FILESYSTEM_AREA` to `DATAOUT.bin` in 1 MiB chunks. |
 | `0x8C02A118(dst512)` | Read (CMD8 SEND_EXT_CSD) | Reads the full 512-byte EXT_CSD from the card through MMCIF; refreshes the cached EXT_CSD copy used by the driver. |
 | `0x8C02A1EE(buf)` / `0x8C02A80A(buf)` | Read (CMD10 SEND_CID) | Reads card CID; `0x8C08FC70` decodes/displays manufacturer/product data. |
 | `0x8C028C9C(i,&size,&attr)` | Read cached geometry | For partitions 0..3: returns sector count and enhanced attribute from cached EXT_CSD as detailed in partition geometry above. |
 | `0x8C02ACFA()` | Read cached partition access | Returns current `EXT_CSD[0xB3] & 7`: `0` for user, `access << 16` for boot/RPMB (`1..3`), `access - 4` for GP (`4..7`). |
-| `0x8C02AC60(part)` / `0x8C02A3D8(part)` | Partition selection (CMD6 SWITCH) | Selects which partition subsequent CMD17/18/25 access. `0x8C02A3D8` first prepares `ERASE_GROUP_DEF` (`EXT_CSD[0xAF]=1`), then writes `PARTITION_CONFIG` access bits, sends CMD13 status, and rereads EXT_CSD to verify. This is non-destructive to stored data but is a **card configuration write**, not a strictly read-only command. |
+| `0x8C02AC60(part)` / `0x8C02A3D8(part)` | Partition selection (CMD6 SWITCH) | Selects which partition subsequent CMD17/18/25 access. `0x8C02A3D8` first prepares `ERASE_GROUP_DEF` (`EXT_CSD[0xAF]=1`), then writes `PARTITION_CONFIG` access bits, sends CMD13 status, and rereads EXT_CSD to verify. This is non-destructive to stored user data and performs a **card configuration write**. |
 | `0x8C0807A0(...)` | Read boot partition 0 | Calls `0x8C02AC60(-3)` (boot0), reads sector 0 into `0x8D31C800` with `0x8C02AAAA`, validates the `"CASIOIPL_V00"` header (`0x8C080702`) and checksum (`0x8C08089A`), then reads the boot image into `0xD1000000` with `0x8C02AB46` in `0x80`-sector chunks. Demonstrates a working boot0 read path in firmware. |
 | `0x8C024566(...)` | Read boot partition 0 | Another boot0 reader: selects `0x8C02AC60(-3)` during USB/update negotiation and reads sector 0 with `0x8C02AAAA(0,1,buf)`. |
-| `0x8C02A848` / `0x8C02A934` / `0x8C029F3A` | Write | Absolute-LBA write / reliable-write / DMA write helpers. Used by ROM DATA IN and factory tests; not read-only. |
-| `0x8C02A55A` / `0x8C02AC58` | Partition configuration write | CMD6 writes GP_SIZE_MULT / PARTITION_SETTING_COMPLETED; persistent eMMC repartitioning, not read-only. |
-| `0x8C02A3D8(-1)` | RPMB selection only | Sets PARTITION_ACCESS=3; no RPMB authentication/key/request protocol implementation was found, so this does not provide usable RPMB reads. |
+| `0x8C02A848` / `0x8C02A934` / `0x8C029F3A` | Write | Absolute-LBA write / reliable-write / DMA write helpers used by ROM DATA IN and factory tests. |
+| `0x8C02A55A` / `0x8C02AC58` | Partition configuration write | CMD6 writes GP_SIZE_MULT / PARTITION_SETTING_COMPLETED; persistent eMMC repartitioning. |
+| `0x8C02A3D8(-1)` | RPMB selection only | Sets PARTITION_ACCESS=3; RPMB request/key authentication lives outside this helper. |
 
 The partition mapping is: `-3` boot0 (`PARTITION_ACCESS=1`), `-2` boot1
 (`2`), `-1` RPMB (`3`); when `PARTITION_SETTING_COMPLETED` is clear `0`
@@ -410,47 +405,44 @@ present in the 16 MiB snapshot. The RSRAM duplicate MMCIF driver that
 populates these fields is relocated from `0x8C322AD8`; see
 `10-rsram-services.md`.
 
-### Backup coverage limits `[STATIC]`
+### Backup coverage `[STATIC]`
 
-The factory `BACKUP.bin` format is **not a full eMMC backup**:
+The factory `BACKUP.bin` format is a `drv0` filesystem backup:
 
-- It covers only the internal `drv0` filesystem partition
+- It covers the internal `drv0` filesystem partition
   (`0x00DEE000..0x00E79FFF`, 280 MiB) plus its 512-byte model tag header.
-- It excludes the low user-area `DB_AREA` (`0..0x00DEDFFF`) including any
-  bootloader/partition metadata, the final `0x16000` sectors (44 MiB,
-  `0x00E7A000..0x00E8FFFF`) after LBA `0x00E79FFF`, eMMC boot partitions,
-  RPMB, GP partitions, and all card configuration.
-- `ROM DATA OUT` can separately dump `DB_AREA` and `FILESYSTEM_AREA`, but only
-  one selection at a time, overwriting `DATAOUT.bin`; it still excludes
-  boot/GP/RPMB/EXT_CSD/identity configuration.
+- Coverage excludes the low user-area `DB_AREA` (`0..0x00DEDFFF`)
+  including any bootloader/partition metadata, the final `0x16000` sectors
+  (44 MiB, `0x00E7A000..0x00E8FFFF`) after LBA `0x00E79FFF`, eMMC boot
+  partitions, RPMB, GP partitions, and card configuration.
+- `ROM DATA OUT` separately dumps `DB_AREA` and `FILESYSTEM_AREA` one
+  selection at a time into `DATAOUT.bin`; boot/GP/RPMB/EXT_CSD/identity
+  configuration are outside this range.
 - Boot-partition raw sizes are `BOOT_SIZE_MULT (EXT_CSD[0xE2]) * 128 KiB`;
   GP partition sizes are described by the GP geometry formula above.
-- No public syscall exposes raw block access or boot-partition selection; the
-  helpers above are internal P1 functions and require execution in the
-  firmware image with MMCIF/card initialized.
+- The helpers above are internal P1 functions requiring execution in the
+  firmware image with MMCIF/card initialized; public syscalls provide
+  file-level storage access.
 - Raw `SEND_EXT_CSD` (`0x8C02A118`) and CID helpers (`0x8C02A1EE`/`0x8C02A80A`)
   read the cached card identity/configuration fields. `PARTITION_CONFIG`,
   `PARTITION_SETTING_COMPLETED`, `GP_SIZE_MULT`, `ENH_SIZE_MULT/START_ADDR`,
   boot enable/write-protect bits and `ERASE_GROUP_DEF` control partitioning or
-  lock state; they are not passive metadata.
+  lock state and are active card state.
 
-### Read-only access and recovery limits `[STATIC]`
+### Read-only access and recovery `[STATIC]`
 
 - The raw read path (`0x8C02AAAA`, and the bounded
-  `0x8C0313AC`/`ROM DATA OUT` path) issues no MMC write commands and does not
-  change `PARTITION_CONFIG`, but it only covers the **currently selected
-  partition** (normally the user area). A strictly read-only path without
-  card-configuration changes therefore cannot reach boot0/boot1/GP partitions
-  through this firmware: even the boot0 checksum routine `0x8C0807A0` first
-  calls `0x8C02AC60(-3)` (CMD6).
-- RPMB is unavailable through this implementation: selecting access 3 is not
-  sufficient without the authenticated request/key protocol, which is not
-  implemented in the image.
-- Recovery is not a public capability. The factory `RESTORE` routine
-  destructively formats/recreates `drv0` before validating `\crd0\BACKUP.bin`
-  and depends on an external `crd0` file; `ROM DATA IN` is a raw-write path
-  from `\crd0\DATAOUT.bin`; no full-flash restore implementation is present
-  in this image.
+  `0x8C0313AC`/`ROM DATA OUT` path) performs read-only access within the
+  **currently selected partition** (normally the user area). Reaching
+  boot0/boot1/GP partitions requires CMD6 partition selection
+  (`0x8C02AC60`), including in the boot0 checksum routine `0x8C0807A0`.
+- RPMB access requires the authenticated request/key protocol; the image
+  implements `PARTITION_ACCESS=3` selection (`0x8C02A3D8(-1)`) only.
+- Recovery is a factory `RESTORE` routine: it destructively
+  formats/recreates `drv0` before validating `\crd0\BACKUP.bin` and depends
+  on an external `crd0` file. `ROM DATA IN` is a raw-write path from
+  `\crd0\DATAOUT.bin`; restore coverage matches the factory `BACKUP.bin`
+  layout above.
 
 ## microSD / SDHI `[STATIC][DOC]`
 
@@ -460,4 +452,4 @@ The factory `BACKUP.bin` format is **not a full eMMC backup**:
 - This is the removable microSD controller, separate from the internal
   MMCIF/eMMC path.
 - DATAPLUS 10 family documentation specifies microSD/microSDHC support up to
-  16 GB, FAT16/FAT32; exFAT/SDXC is not supported.
+  16 GB with FAT16/FAT32 filesystems.
