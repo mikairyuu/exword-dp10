@@ -972,14 +972,17 @@ with zero mismatches.
   controllable after compensation), but they use work-slot edge-buffer
   coverage (`NZ=0x120`, `MAXE=2` after a pre-zeroed reference draw), so
   they are not work-buffer-free. A `931`-tick 32-draw stock measurement
-  (~1.13 ktri/s) was therefore still on the work-buffer path. Moving the
-  generated shader to the work-buffer-free direct-rectangle primitive
-  (`D800` + `0x08008022`, `RMR0=0x80001110`) draws mask-shaped coverage
-  but the TX0 source-image sample is constant across interior pixels, so
-  it does not reproduce the textured triangle; a custom pixel shader
-  computing texture coordinates from per-pixel position remains
-  unverified. Generic blend `0x2004` is `DST_IN`, not multiply (`0x2005`),
-  and is unrelated to image-paint multiplication.
+  (~1.13 ktri/s) was therefore still on the work-buffer path. A
+  corrected direct-rectangle retest using the verified
+  `0x8C27021C`/`0x8C26E3AA` source coordinate initialization and
+  `RMR0=0x80001111` (TX0 bit `0x1`, not DRENB `0x10` alone) produced
+  varying TX0 samples, confirming the direct-rectangle primitive does
+  generate texture coordinates; however the result had a `(-5,-6)`
+  lookup shift and was not pixel-exact (`MIS=0x654`, `PX=0x454`).
+  Work-buffer-free textured triangles are therefore still unverified
+  pending correction of that coordinate offset, not ruled out.
+  Generic blend `0x2004` is `DST_IN`, not multiply (`0x2005`), and is
+  unrelated to image-paint multiplication.
   Validated IFC/SFC profiles improve the raw path/triangle workload from
   ~1.07 ktri/s stock to ~1.80 ktri/s (`IFC=1/SFC=1`), still dominated by
   CPU span generation/writes and per-triangle state submission. Details

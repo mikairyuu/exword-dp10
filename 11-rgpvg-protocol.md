@@ -2223,27 +2223,36 @@ geometric transforms use the image matrix path.
     was a selector-66 per-draw sequence, so its rasterization used
     work-slot spans (the reported submission/wait split still measures
     that selector-66 path, not a work-buffer-free path).
-  - Attempting to move the generated image shader onto the work-buffer-free
-    direct-rectangle primitive (`D800` + `0x08008022`, with `A0000110`
-    override `RMR0=0x80001110` enabling TX0 `0x10` and TX1 `0x100`
-    alongside `0x80001000`, TX1 mask on `0x20300`, source image on
-    `0x20200`) was not pixel-exact: the mask-shaped coverage appeared
-    (`PX=0x454` on 96x72, `MIS=0x654`), but the source-image TX0 sample was
-    constant across interior pixels (for example `(32,24)` and `(20,20)`
-    both returned `0x72C4` instead of the pattern values), while other
-    mode-bit combinations left the background or produced full-bbox
-    output. The direct-rectangle primitive is work-buffer-free but does
-    not provide the geometry-driven TX0 coordinate stream required by
-    the generated image shader; without a hand-built pixel shader that
-    derives texture coordinates from per-pixel position, work-buffer-free
-    textured triangles remain blocked.
+  - A corrected direct-rectangle retest initialized TX0 with the verified
+    simple-image sequence (`0x8C27021C` calling `0x8C26E3AA` with the
+    source descriptor, source rectangle and identity `{1,0}/{0,1}`
+    vectors) and then re-uploaded the captured `0x1F01` image shader
+    before raw `D800` (`0x08008022`) with mode-pair overrides. With
+    `RMR0=0x80001111` (the earlier `0x80001110` plus bit `0x1`) the
+    direct-rectangle output **did vary across the mask** instead of
+    returning one constant source texel: `(32,24)` returned `0x629C` and
+    `(20,20)` returned `0x22B8`, matching pattern samples at `(27,18)`
+    and `(15,14)` respectively (a `(-5,-6)` lookup shift); coverage was
+    `PX=0x454` with `MIS=0x654` on 96x72, not pixel-exact. `0x80001101`
+    (without DRENB `0x10`) produced a full-bbox rectangle
+    (`PX=0x94E`, `MIS=0x951`), while `0x80001110` (without TX0 bit
+    `0x1`) still returned a constant texel `0x72C4` at both points.
+    Thus bit `0x1` participates in TX0 variation (consistent with the
+    SDK TX0-enable mask), and the direct-rectangle primitive does
+    generate TX0 coordinates; the earlier constant-sample conclusion
+    was an artifact of omitting TX0 enable `0x1`. The remaining
+    discrepancy is a coordinate-origin/offset issue (observed `(-5,-6)`
+    lookup shift), not proof that work-buffer-free textured rectangles
+    are impossible. A pixel-exact work-buffer-free textured-triangle
+    path is not yet established and needs correction of that lookup
+    origin/offset. `[STATIC][HW]`
   - Hardware support for simultaneous TX0/TX1 sampling in a custom
     persistent pixel shader is not disproven: `RMR0` exposes independent
     TX0/TX1 enables, the shader ISA has texture inputs `T0..T3` and
     multiply/MAC operations, and the firmware's `0x1F01`/`0x1F02` stages
     generate combined image+paint programs. A hand-built persistent
-    pixel shader was not verified; that remains the implementation avenue
-    for a true work-buffer-free textured-triangle path. `[STATIC][HW]`
+    pixel shader was not verified; that remains an implementation avenue.
+    `[STATIC][HW]`
 
 ## 6. Capability summary `[STATIC][SDK][DOC]`
 
