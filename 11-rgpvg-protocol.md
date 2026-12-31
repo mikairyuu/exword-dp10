@@ -2168,23 +2168,24 @@ geometric transforms use the image matrix path.
   fill took `157`/`155` ticks versus `165` ticks, with wait `60` versus
   `69`. Thus context quality disables AA coherently in the shader and
   RMR0/EDCLR state, unlike the earlier EDCLR-only work-list patch. `[STATIC][HW]`
-- **Work-buffer-free textured triangles via image modes `0x1F01`/`0x1F02`
-  `[STATIC][HW]`.** Context parameter `0x1105` (`VG_IMAGE_MODE`) accepts
-  `0x1F00` (normal), `0x1F01` (`VG_DRAW_IMAGE_MULTIPLY`) and `0x1F02`
-  (`VG_DRAW_IMAGE_STENCIL`) and stores the value at `ctx+8`. Static
-  inspection of `0x8C26F0B2` shows distinct image-mode branches:
-  `0x1F01` invokes `0x8C27C998` (with optional `0x8C27CAD0`/`0x8C27CC76`)
-  while `0x1F02` invokes `0x8C27D162` (with optional `0x8C27CAD0`), and
-  `0x8C28B812` loads the active paint via `0x8C28B5F4` whenever image mode
-  is not `0x1F00`. Pattern paint resolves its texture descriptor through
-  the pattern object's `+0x58` owner pointer to `+0x28`; a proper surface
-  object must provide both the object fields and that owner link. In
-  normal image mode (`0x1F00`) selector `66` with the image matrix slot
-  `0x1401` drew the 240x160 RGB565 source into a 64x48 target with both
-  work buffers zeroed, pixel-exact (`MIS=0`); eight 64x48 full-frame
-  textured draws with per-draw matrix upload took `200` ticks (`6.1 ms`,
-  ~1.31 kdraws/s, 4.0 Mpx/s effective coverage; `77` ticks submission,
-  `76` ticks wait).
+- **Image modes `0x1F01`/`0x1F02` work on the selector-66 path, which
+  uses a work-slot edge buffer `[STATIC][HW]`.** Context parameter `0x1105`
+  (`VG_IMAGE_MODE`) accepts `0x1F00` (normal), `0x1F01`
+  (`VG_DRAW_IMAGE_MULTIPLY`) and `0x1F02` (`VG_DRAW_IMAGE_STENCIL`) and
+  stores the value at `ctx+8`. Static inspection of `0x8C26F0B2` shows
+  distinct image-mode branches: `0x1F01` invokes `0x8C27C998` (with
+  optional `0x8C27CAD0`/`0x8C27CC76`) while `0x1F02` invokes
+  `0x8C27D162` (with optional `0x8C27CAD0`), and `0x8C28B812` loads the
+  active paint via `0x8C28B5F4` whenever image mode is not `0x1F00`.
+  Pattern paint resolves its texture descriptor through the pattern
+  object's `+0x58` owner pointer to `+0x28`; a proper surface object must
+  provide both the object fields and that owner link. With both work
+  buffers zeroed before a selector-66 `0x1F01` reference draw, hardware
+  read back `NZ=0x120` nonzero words in the work slots, `MAXE=2` edges
+  in `FE6020FC`, `WSTR=0x40`, and `ED=1`; the draw itself was pixel-exact
+  (`MIS=0`, `PX=0x49D` on a 96x72 target, hash `EEA8D3B9`). Selector-66
+  image draws therefore depend on work-slot span coverage; the earlier
+  `layout` label "work-buffer-free" for this path was incorrect.
   With a 64x64 A8 triangle mask (`format 0x0B`, 8 bpp, negative stride,
   alpha bytes `0xFF` inside / `0x00` outside; `1144` covered pixels in
   64x48) and the RGB565 pattern as image source:
@@ -2192,9 +2193,9 @@ geometric transforms use the image matrix path.
     mask produced pixel-exact results: all `1144` inside-mask pixels
     matched the source pattern and all `1928` outside pixels remained
     background (no black overdraw; hash `0x5694AE75` with the
-deterministic test pattern). A 64x64 RGB565 white/black mask also multiplied correctly
-    (`1144` pattern pixels inside, `1928` black pixels outside) but A8
-    preserves the destination outside the mask.
+    deterministic test pattern). A 64x64 RGB565 white/black mask also
+    multiplied correctly (`1144` pattern pixels inside, `1928` black
+    pixels outside) but A8 preserves the destination outside the mask.
   - `0x1F02` STENCIL with image = A8 mask and paint pattern = RGB565
     pattern produced the same pixel-exact result (`1144` pattern pixels
     inside, `1928` background outside, identical hash to the MULTIPLY
@@ -2218,29 +2219,31 @@ deterministic test pattern). A 64x64 RGB565 white/black mask also multiplied cor
   - `VG_BLEND_DST_IN = 0x2004` and `VG_BLEND_MULTIPLY = 0x2005` are
     generic blend modes, distinct from image-paint multiplication;
     testing `0x2004` does not exercise the `0x1105 = 0x1F01` path.
-  - Stock-side throughput on 32 work-buffer-free textured triangle draws
-    (`4` frames x `8` independent mask/pattern scale transform pairs) at
-    64x48 was `931` ticks (`28.41 ms`, ~`1.13 ktri/s`), with `427` ticks
-    submission (`~13.3` ticks/draw) and `504` ticks completion wait
-    (`~15.8` ticks/draw). Isolated draws and the independent-transform
-    cases above were pixel-exact; the benchmark workload itself overlapped
-    draws without clearing between them, so its final hash reflects
-    accumulated coverage rather than serving as the pixel check. The
-    work-buffer-free path removes CPU span generation and the vector
-    stage, but per-draw image state/build plus the selector-66 S3 wait
-    dominate, so stock throughput is close to the earlier patterned-path
-    triangle baseline (~`1.07 ktri/s`) rather than an order-of-magnitude
-    gain. Masked-interrupt clock-profile scaling was not measured for
-    this path because selector `66` uses the internal `0x8C26DC94` S4
-    event wait, which requires the ISR; no work-buffer-free clock-profile
-    claim is made.
+  - The earlier 32-draw stock measurement (`931` ticks, ~`1.13 ktri/s`)
+    was a selector-66 per-draw sequence, so its rasterization used
+    work-slot spans (the reported submission/wait split still measures
+    that selector-66 path, not a work-buffer-free path).
+  - Attempting to move the generated image shader onto the work-buffer-free
+    direct-rectangle primitive (`D800` + `0x08008022`, with `A0000110`
+    override `RMR0=0x80001110` enabling TX0 `0x10` and TX1 `0x100`
+    alongside `0x80001000`, TX1 mask on `0x20300`, source image on
+    `0x20200`) was not pixel-exact: the mask-shaped coverage appeared
+    (`PX=0x454` on 96x72, `MIS=0x654`), but the source-image TX0 sample was
+    constant across interior pixels (for example `(32,24)` and `(20,20)`
+    both returned `0x72C4` instead of the pattern values), while other
+    mode-bit combinations left the background or produced full-bbox
+    output. The direct-rectangle primitive is work-buffer-free but does
+    not provide the geometry-driven TX0 coordinate stream required by
+    the generated image shader; without a hand-built pixel shader that
+    derives texture coordinates from per-pixel position, work-buffer-free
+    textured triangles remain blocked.
   - Hardware support for simultaneous TX0/TX1 sampling in a custom
     persistent pixel shader is not disproven: `RMR0` exposes independent
     TX0/TX1 enables, the shader ISA has texture inputs `T0..T3` and
     multiply/MAC operations, and the firmware's `0x1F01`/`0x1F02` stages
     generate combined image+paint programs. A hand-built persistent
-    pixel shader was not verified; that remains an implementation avenue
-    rather than a known hardware limitation. `[STATIC][HW]`
+    pixel shader was not verified; that remains the implementation avenue
+    for a true work-buffer-free textured-triangle path. `[STATIC][HW]`
 
 ## 6. Capability summary `[STATIC][SDK][DOC]`
 

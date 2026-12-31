@@ -965,18 +965,21 @@ with zero mismatches.
   `0x1200` or `0x1201` disables AA coherently in the pixel shader and
   RMR0/EDCLR; hard-edged triangles render correctly and solid path fill
   took ~17-20% fewer ticks than `0x1202` (pattern fill ~6-7% fewer).
-  Work-buffer-free selector-66 textured image draws are exact, and
-  image-paint modes `VG_DRAW_IMAGE_MULTIPLY` (`0x1F01`) and
-  `VG_DRAW_IMAGE_STENCIL` (`0x1F02`) with a 64x64 A8 (`0x0B`, 8 bpp)
-  triangle mask and RGB565 pattern produce pixel-exact work-buffer-free
-  textured triangles (with image/fill-paint matrices independently
-  controllable after compensation). Thirty-two independently scaled
-  textured-triangle draws at 64x48 took `931` ticks (`28.4 ms`,
-  ~1.13 ktri/s) stock; per-draw image-state build and S3 wait dominate,
-  so the gain over the patterned-path baseline (~1.07 ktri/s)
-  is small, and masked-interrupt clock scaling was not measured for
-  this selector-66 path. Generic blend `0x2004` is `DST_IN`, not
-  multiply (`0x2005`), and is unrelated to image-paint multiplication.
+  Selector-66 textured image draws and image-paint modes
+  `VG_DRAW_IMAGE_MULTIPLY` (`0x1F01`) / `VG_DRAW_IMAGE_STENCIL`
+  (`0x1F02`) with a 64x64 A8 (`0x0B`, 8 bpp) triangle mask and RGB565
+  pattern are pixel-exact (with image/fill-paint matrices independently
+  controllable after compensation), but they use work-slot edge-buffer
+  coverage (`NZ=0x120`, `MAXE=2` after a pre-zeroed reference draw), so
+  they are not work-buffer-free. A `931`-tick 32-draw stock measurement
+  (~1.13 ktri/s) was therefore still on the work-buffer path. Moving the
+  generated shader to the work-buffer-free direct-rectangle primitive
+  (`D800` + `0x08008022`, `RMR0=0x80001110`) draws mask-shaped coverage
+  but the TX0 source-image sample is constant across interior pixels, so
+  it does not reproduce the textured triangle; a custom pixel shader
+  computing texture coordinates from per-pixel position remains
+  unverified. Generic blend `0x2004` is `DST_IN`, not multiply (`0x2005`),
+  and is unrelated to image-paint multiplication.
   Validated IFC/SFC profiles improve the raw path/triangle workload from
   ~1.07 ktri/s stock to ~1.80 ktri/s (`IFC=1/SFC=1`), still dominated by
   CPU span generation/writes and per-triangle state submission. Details
