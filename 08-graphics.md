@@ -890,6 +890,23 @@ with zero mismatches.
     bit-mask expansion (`0x8C2709E2`), not as an indexed source
     palette. Format 6/10/11 therefore behave as fixed conversions in
     the observed paths, not as arbitrary palette lookups.
+- Static analysis of the R-GPVG library surface also identifies an
+  OpenVG-style path-object API: path create/clear/destroy/capability and
+  append/modify data selectors `36..43`, path draw selector `50`
+  (`1=stroke`, `2=fill`, `3=fill+stroke`), and segment/glyph selectors
+  `72..78`. Path fill dispatches through table `0x8C29A54C` to
+  `0x8C281912` and path stroke to `0x8C281C64`; both use path matrix
+  mode `0x1400` and the active fill/stroke paint objects. These path
+  entries are not hardware-verified on this device; the hardware results
+  above cover blits and affine image draws. No native triangle, depth,
+  texture-filter or public programmable-shader path was found in the
+  static protocol analysis. The internal `VG_GPU_*` names in the R-GPVG
+  library describe internal shader/display-list control only, and the
+  SH7268/SH7269 `TRI`/texture Image Renderer is a separate hardware block
+  that is not present in DY800 firmware. Static analysis of the normal
+  image-draw path also indicates a single image quad can use a 3x3
+  projective transform through image matrix mode `0x1401` (not
+  hardware-verified); details are in `11-rgpvg-protocol.md`.
 
 ### External BLT/Cmod2A accelerator `[STATIC][HW]`
 

@@ -1016,8 +1016,10 @@ the descriptor and ownership model above:
   remains CPU writes to the framebuffer plus syscall `0x01`.
 
 - Polygon/path rendering `[HW]`: not exercised by the hardware
-  measurements; selector table entries `72..78` and the path builders
-  are statically identified only.
+  measurements. The path draw entry is selector `50` (target
+  `0x8C282F7E`), mapping paint modes `1/2/3` to the fill, stroke and
+  fill+stroke builders; selectors `72..78` and the path builders are
+  statically identified only.
 
 ### 5.1.2 Hardware-observed fill, geometry, memory and sustained operation `[HW]`
 
@@ -1321,11 +1323,12 @@ the descriptor and ownership model above:
 | `0x8C273CF6` | large high-level primitive dispatcher; uses software fast paths `C5E/C82`, `2747BC`, GPU helpers and transform/clip; called from `0x8C26BD6C`/`C3C0` and R-GPVG paths | high-level 2D render dispatcher |
 | `0x8C2747BC` | iterates clip/list, calls helper at `0x8C27476E`; called by `273CF6`/`271296`/`27EA3A`/`27EC8C` | scan/clip row processor |
 | `0x8C277D30` | orientation modes `0x1D00..0x1D03`, filters pixels through a separable/2D kernel; allocates a 32-bpp scratch descriptor (`0x8C27248A`), calls `0x8C27021C` source→scratch, `0x8C26F012` coordinates, then `0x8C27037C` scratch→destination with kernel upload; CPU row fallback for unsupported formats/sizes | filtered (kernel-convolution) image draw |
-| `0x8C278174` | validates source/dest bitmaps (`ED74`), converts a 20-float transform/projective coefficient block through `0x8C27BD1E` half-float blocks, invokes `0x8C26FF9C` (auxiliary `0x9F00`/`0x8F00` upload, `E352`/`E2C0`, `E3AA`, `E02C`/`E170`, `E8CE`, `DA46`, `EADE`/`EA40`); CPU row fallback otherwise | transform/projective image draw |
+| `0x8C278174` | validates source/dest bitmaps (`ED74`), converts a 20-float 4x4 RGBA colour-matrix plus offsets block through `0x8C27BD1E` half-float blocks, invokes `0x8C26FF9C` (auxiliary `0x9F00`/`0x8F00` upload, `E352`/`E2C0`, `E3AA`, `E02C`/`E170`, `E8CE`, `DA46`, `EADE`/`EA40`); CPU row fallback otherwise | colour-matrix image draw (4x4 RGBA plus offsets); not a geometric/projective transform |
 | `0x8C2788BE` | validates two surfaces, builds `270752` LUT fill; called from R-GPVG paths | gradient/LUT draw between surfaces |
 | `0x8C278CB2` | validates destination formats (`6`, `10`, `0xB..0xE`), mask depth `1/2/4/8`, calls `2709E2`; builds `E7EA` mask pattern | masked/alpha-table fill |
-| `0x8C281A56` / `0x8C281DEE` | parallel low-level submission paths using bitmap allocation `0x8C27248A`, list builders `0x8C27AD6C` / `0x8C27B1E6`, execution kick `0x8C27A98A`, and `0x8C26FA84` synchronization | path/fill list submission with allocated buffers |
-| `0x8C2793B4`/`2797D0`/`2796B2` etc. | path point/coordinate transformation, clipping and tessellation in software before list emission | CPU-side path processing |
+| `0x8C281912` / `0x8C281C64` / `0x8C281FD4` | path draw dispatch targets from table `0x8C29A54C` (`{stroke, fill, fill+stroke}`), selected by `0x8C282320`; fill enters `0x8C281A56`, stroke enters `0x8C281DEE` | path fill / stroke / fill+stroke draw entries |
+| `0x8C281A56` / `0x8C281DEE` | parallel low-level submission paths using bitmap allocation `0x8C27248A`, list builders `0x8C27AD6C` (fill) / `0x8C27B1E6` (stroke), execution kick `0x8C27A98A`, and `0x8C26FA84` synchronization | path/fill list submission with allocated buffers |
+| `0x8C2793B4`/`2797D0`/`2796B2` etc. | path-object lookup, per-segment record access and glyph/segment draw helpers; `0x2796B2`/`0x2797D0` call `0x27933C`, which dispatches typed path objects to `0x282320` and image objects to `0x270FAA` | path-object and glyph/segment support; not a triangle tessellator |
 
 The high-level dispatcher entries (`0x8C273CF6`, `0x8C270FAA`,
 `0x8C281A56`, `0x8C281DEE`) are identified by their observable packet
@@ -1341,6 +1344,16 @@ by hardware/static observations or relevant to rendering:
 
 | Index | Wrapper | Target | Observed ABI / role |
 |---:|---:|---:|---|
+| `36` | `0x8C2764B6` | `0x8C28236C` | Create path data: seven arguments `{path_format=0, datatype=0..3, scale_float, bias_float, segment_capacity_hint, coord_capacity_hint, capabilities}`. Rejects nonzero path format (`0x1005`), rejects datatype outside `0..3` (`0x1001`), and creates a path object with datatype at `+0x18`, capabilities (`mask 0xFFF`) at `+0x1C`, scale/bias double at `+0x20`/`+0x24`, two growable buffer headers `{element_size, capacity, count, data_ptr}` at `+0x28` (segments) and `+0x38` (coordinates), and per-datatype conversion callbacks at `+0x48`/`+0x4C`. Coordinate element size at `+0x38` is `4` for datatypes `2`/`3`, `2` for datatype `1`, and `1` for datatype `0`. Returns a path handle. |
+| `37` | `0x8C2764D8` | `0x8C2824E2` | Clear path: `{path_handle, capabilities_mask}`; resets segment count `+0x30` and coordinate count `+0x40` to zero and replaces capabilities at `+0x1C` with `mask & 0xFFF`. |
+| `38` | `0x8C2764E8` | `0x8C28251C` | Destroy path: one path handle; looks up the object, decrements object field `+0x14` by `0x10000000`, and releases the object and its command/coordinate buffers through `0x2822A4`. |
+| `39` | `0x8C2764F6` | `0x8C28255A` | Clear path capability bits: `{path_handle, mask}`; clears `mask` bits at object `+0x1C`. |
+| `40` | `0x8C276506` | `0x8C282592` | Get path capabilities: one path handle; returns object `+0x1C` or `0` on bad handle. |
+| `41` | `0x8C2765B0` | `0x8C2825BC` | Append path: `{dst_path, src_path}`; requires dst capability bit `2` and src capability bit `1`, verifies/extends dst buffers, copies src segment/coordinate data, and adds src counts to dst `+0x30`/`+0x40`. |
+| `42` | `0x8C2765C0` | `0x8C2826CC` | Append path data: `{path_handle, num_segments, segment_ptr, coord_ptr}`; requires capability bit `2`, rejects zero segments/null pointers and unaligned coordinate pointers, validates each command family (`cmd >> 1 < 13`, coordinate counts `{0,2,2,1,1,4,6,2,4,5,5,5,5}` for families `0..12`), grows both buffers to fit, copies segment bytes, and copies/inserts coordinates. For `F_32` datatype (`3`) each 32-bit input word is converted to float and scaled/biased using `+0x20`/`+0x24` before storing as a 32-bit float; other datatypes are copied as raw element-size bytes. |
+| `43` | `0x8C2765D4` | `0x8C282836` | Modify path coordinates: `{path_handle, start_segment, num_segments, coord_ptr}`; requires capability bit `4`, validates segment range and coordinate pointer alignment, computes the coordinate offset from `start_segment` through the segment table, and copies or float-converts/scale-biases the new coordinate data into the existing coordinate buffer. |
+| `49` | `0x8C276660` | `0x8C282E74` | Path object/matrix query: looks up the object via `0x8C28225C`, requires object flag `+0x1C & 0x800`, reads matrix mode `0x1400`, transforms points through `0x2816C2`/`0x28D6E0` and writes four float outputs (bounds/point results). |
+| `50` | `0x8C27667A` | `0x8C282F7E` | Draw path `{path_handle, paint_mode}`; `paint_mode` accepts only `1` (stroke), `2` (fill), `3` (fill+stroke). Looks up the path object through `0x8C28225C(ctx, handle, 1)`, obtains path matrix slot `0x1400` through `0x28D568`, resolves the draw mode through `0x2818AC`, and calls `0x8C282320`, which indexes the draw table `0x8C29A54C`. |
 | `51` | `0x8C27668A` | `0x8C272BC0` | Create paint: allocates a paint/state object, links it into the context, and returns its handle; error path calls `0x8C26C328(ctx, 0x1002)`. |
 | `52` | `0x8C276690` | `0x8C272C06` | Destroy paint: takes one paint handle, drops its owning reference, and releases it through `0x8C272612`. |
 | `53` | `0x8C27669E` | `0x8C272C42` | Set paint: `{paint_handle, paint_mode}`; `paint_mode` is `1` (stroke), `2` (fill) or `3` (both). Releases the previous reference, increments the new paint reference at object `+0x14`, and stores the object pointer at context `+0xB80` (stroke) and/or `+0xB84` (fill). A zero handle with a mode clears/releases the selected slot(s). |
@@ -1362,13 +1375,13 @@ by hardware/static observations or relevant to rendering:
 | `69` | `0x8C2767F6` | `0x8C271DD8` | Seven arguments; similar rectangle/colour draw variant. |
 | `70` | `0x8C276818` | `0x8C271F46` | Seven arguments; similar masked/colour rectangle draw variant. |
 | `71` | `0x8C27683A` | `0x8C27210E` | Six arguments `{x, y, x2, y2, w, h}`; clips and calls context rectangle helper `0x8C272250`. |
-| `72` | `0x8C276858` | `0x8C279460` | One argument; path/geometry entry in `0x8C279xxx` family. |
-| `73` | `0x8C27685E` | `0x8C2794B8` | One handle; looks up path object and adjusts stored field `+8` by `-0x10000000`. |
-| `74` | `0x8C27686C` | `0x8C2794FC` | Six arguments; path coordinate/command append with optional paint handle `param_3`. |
-| `75` | `0x8C276914` | `0x8C27957C` | Five arguments; path append variant without paint. |
-| `76` | `0x8C27692E` | `0x8C27961C` | Two handles; removes/clears a path segment record. |
-| `77` | `0x8C27693E` | `0x8C2796B2` | Four arguments; sets/updates path transform or stroke parameter using context float state `+0x48/+0x4C`. |
-| `78` | `0x8C276952` | `0x8C2797D0` | Six arguments; path tessellation/transform entry producing point records. |
+| `72` | `0x8C276858` | `0x8C279460` | One argument validated `>= 0`; allocates a `0x18`-byte handle object through `0x275202` and links it into the manager list at `*(ctx+0xBD4)+0x14` via `0x8C279100`; returns the object handle. |
+| `73` | `0x8C27685E` | `0x8C2794B8` | One handle; looks up the object in the manager list, subtracts `0x10000000` from field `+8`, and releases it through `0x8C2793F2`. |
+| `74` | `0x8C27686C` | `0x8C2794FC` | Six arguments; writes/overwrites one `0x18`-byte segment record in the object's 32-slot bucket pool via `0x8C2791D2`; optional arg2 is resolved through `0x8C28225C`, and the record holds `{object_or_0, flags, x0, y0, x1, y1}`. |
+| `75` | `0x8C276914` | `0x8C27957C` | Five arguments; same segment-record writer variant; optional arg2 is resolved through `0x8C270E6C` instead of `0x8C28225C`. |
+| `76` | `0x8C27692E` | `0x8C27961C` | Two handles; clears/removes the indexed segment record and decrements the object's record count. |
+| `77` | `0x8C27693E` | `0x8C2796B2` | Three meaningful arguments `{object_handle, segment_id, mode_flags}` (wrapper accepts four; the last is unused). Requires `mode_flags & ~3 == 0`, looks up the segment record, applies glyph matrix mode `0x1404` and `0x8C2792D6` mode normalization, calls `0x27933C` to draw, and updates pen position context `+0x48/+0x4C`. When `mode_flags == 0`, only the pen-position update is done. |
+| `78` | `0x8C276952` | `0x8C2797D0` | Six arguments `{object_handle, count, segment_id_ptr, x_ptr_or_0, y_ptr_or_0, mode_flags}`; requires `count > 0`, validates all segment IDs (`0x279186`), draws each through `0x27933C` using glyph matrix `0x1404`, and advances pen position `+0x48/+0x4C`; optional coordinate arrays offset/advance the pen. |
 | `79` | `0x8C276974` | `0x8C278174` | Three arguments `{dst_handle, src_handle, matrix_ptr}`; looks up both handles, checks format compatibility, accepts a non-null 4-byte-aligned pointer, validates/copies 20 32-bit entries via `0x8C2777CC` into context `+0xCEC`, converts them to 20 half-float entries, and submits the colour-matrix image draw path (4x4 RGBA matrix plus 4 offsets; not geometric transform). |
 | `80` | `0x8C276986` | `0x8C27858E` | Nine arguments including floating values (`fr4/fr5`) and a mode in `0x1D00..0x1D03`; orientation/filtered image draw path. |
 | `81` | `0x8C2769B4` | `0x8C278698` | Image draw variant with floating parameters. |
@@ -1382,6 +1395,70 @@ by hardware/static observations or relevant to rendering:
 | `89` | `0x8C276A6E` | `0x8C26E000` | Context/state entry. |
 | `90..97` | `0x8C276A7C..0x8C276B2E` | `0x8C28E238..0x8C28EB00` | Additional high-level rendering/state wrappers. |
 | `98` | `0x8C276B54` | `0x8C28EB00` | Additional high-level rendering/state wrapper. |
+
+#### Path draw and segment/glyph entries `[STATIC]`
+
+- **Selectors `36..43` build and edit path data.** Selector `36`
+  (`vgCreatePath`-style) takes `{path_format=0, datatype, scale, bias,
+  segment_capacity_bytes, coord_capacity_bytes, capabilities}` and creates
+  an object whose field layout matches the OpenVG-style path model:
+  `+0x18` datatype (`0=S_8, 1=S_16, 2=S_32, 3=F_32`), `+0x1C`
+  capabilities, `+0x20`/`+0x24` scale/bias, two 16-byte growable
+  `{element_size, capacity, count, data_ptr}` headers at `+0x28`
+  (segments) and `+0x38` (coordinates) grown by `0x281600`, and
+  conversion callbacks at `+0x48`/`+0x4C`. Thus segment count/pointer
+  are `+0x30`/`+0x34`, coordinate element size is `+0x38`, and
+  coordinate count/pointer are `+0x40`/`+0x44`. Selector `37` clears data
+  and sets capability bits; `38` destroys the object; `39`/`40` clear and read capability
+  bits; `41` appends another path; `42` appends segment/coordinate arrays;
+  and `43` modifies existing coordinates. Selector `42` enforces the
+  segment command family limit `(cmd >> 1) < 13` and uses the coordinate
+  count table at `0x8C29A518` (`{0,2,2,1,1,4,6,2,4,5,5,5,5}` for
+  families `0..12`, matching `CLOSE_PATH`, `MOVE_TO`, `LINE_TO`,
+  `HLINE_TO`, `VLINE_TO`, `QUAD_TO`, `CUBIC_TO`, `SQUAD_TO`,
+  `SCUBIC_TO`, and four arc commands). Command bit 0 is the relative flag
+  (`VG_ABSOLUTE=0`, `VG_RELATIVE=1`), so absolute `MOVE_TO`/`LINE_TO`
+  commands are bytes `2`/`4`; command byte `0x40`-style formats are
+  rejected. For `F_32` datatype the append path converts each 32-bit
+  input word through `0x27F33C` and applies scale/bias; other datatypes
+  copy raw elements and interpret them at render time.
+- **Selector `50` (`0x8C282F7E`) is the path draw entry.** It takes
+  `{path_handle, paint_mode}` and accepts paint modes `1` (stroke),
+  `2` (fill) and `3` (fill+stroke). It resolves the path object via
+  `0x8C28225C(ctx, handle, 1)` (tree lookup under
+  `*(*(ctx+0xBD4)+0x10)`), obtains the path user-to-surface matrix slot
+  (`0x1400`) through `0x28D568`, normalizes the draw mode through
+  `0x8C2818AC`, and calls `0x8C282320(ctx, path_obj, matrix, mode,
+  callback)`. `0x8C282320` requires `path_obj+0x30 > 0` (nonzero segment
+  count) and dispatches through the three-entry table at `0x8C29A54C`,
+  indexed by `mode - 1`: `[0]=0x8C281C64` stroke, `[1]=0x8C281912`
+  fill, `[2]=0x8C281FD4` fill+stroke. The fill entry uses estimator
+  `0x8C27ACD0` and builder `0x8C27AD6C`; the stroke entry uses `0x8C27B198` and `0x8C27B1E6`.
+  Both call execution `0x8C27A98A` and the fill-state/pixel-shader/tile
+  submission helper `0x8C26F0B2`, then `0x8C26DC94` and `0x8C26FA84`.
+  Fill and stroke use the active paint objects at context `+0xB84` and
+  `+0xB80` (selector `53`) and the path matrix mode `0x1400`. The path
+  command-stream helper `0x8C27A2A4` emits raw command bytes as
+  `0x58000000 | cmd` and consumes coordinate operands by `cmd & 0xFE`;
+  it does not tessellate to a native triangle primitive.
+- **Selectors `72..78` manage a lighter path/segment object family.**
+  Selector `72` allocates a `0x18`-byte handle object through
+  `0x275202` and links it into the manager list at
+  `*(ctx+0xBD4)+0x14`; selector `73` releases it. Selectors `74`/`75`
+  write/overwrite one `0x18`-byte segment record in a pool reached from
+  object `+0x10`/`+0x14`, indexed by segment ID bits `[4:0]` within a
+  bucket (`segID >> 5`); each record contains six words:
+  `{object_or_0, flags, x0, y0, x1, y1}`. Flag bit `1` marks a live
+  record and bit `2` is set when the record's trailing flag argument is
+  nonzero; a nonzero `object_or_0` increases reference count `+0x14` on
+  that object. Selector `76` clears a record and decrements the live
+  count at object `+0xC`. Selectors `77`/`78` are glyph/segment draw
+  helpers (not path draw): selector `77` draws one segment after
+  applying glyph matrix mode `0x1404` and `0x8C2792D6` mode
+  normalization; selector `78` draws an array of segment IDs with
+  optional pen-coordinate arrays and updates the context pen position at
+  `+0x48/+0x4C`. Both call `0x27933C`, which sends typed path objects to
+  `0x282320` and image objects to `0x270FAA`.
 
 ### 5.3.2 Context parameters, matrices and paint state `[STATIC][HW]`
 
@@ -1424,10 +1501,15 @@ matrix API using OpenVG-style parameter IDs:
   sine/cosine helpers `0x8C0B1784`/`0x8C0B1710`, so selector 28 takes
   its angle in degrees. The stored matrix is column-major 3x3; affine
   translation updates the third column, and the projective third row
-  is also updated when the current mode is `0x1401`. Hardware round-trip
-  through selectors 21/26/23 and 21/28/23 returned the exact scale(2,2)
-  diagonal and a 1.5708-degree rotation for input `0x3FC90FDB`; see
-  5.1.2. `[STATIC][HW]`
+  is also updated when the current mode is `0x1401` (image matrix). The
+  normal image-draw path `0x270FAA` contains a projective
+  corner-denominator check on the transform input before list building,
+  matching the RGAH SDK's `RGAH_projective` ->
+  `vshader_rect_projective` sequence; selector `66` therefore remains
+  the geometric/projective image-draw entry. Hardware round-trip through
+  selectors 21/26/23 and 21/28/23 returned the exact scale(2,2) diagonal
+  and a 1.5708-degree rotation for input `0x3FC90FDB`; see 5.1.2.
+  `[STATIC][HW]`
 - Paint objects created by selector `51` use field `+0x18` for paint
   type (`0x1B00` solid colour, `0x1B01`/`0x1B02` non-solid gradient
   paint paths, `0x1B03` pattern), `+0x1C` for paint flags, `+0x20` for
@@ -1694,7 +1776,10 @@ geometric transform.
   writes to tested LCD framebuffer and add-in BSS aliases left all
   pixels unchanged; raw positive-stride 480x80 strip draws and four
   retained/centered LCDC strip updates were verified visually. Still
-  not hardware-verified: non-normal image/paint modes through
+  not hardware-verified: path construction/data selectors `36..43`, path
+  draw through selector `50` and the fill/stroke builders
+  (`0x8C281912`/`0x8C281C64`), segment/glyph selectors `72..78`,
+  non-normal image/paint modes through
   `0x270FAA`/`0x26F0B2` (`0x1B00..0x1B03` fill-state paint branches);
   selector 79 colour-matrix pixel output; coherent GPU/CPU access to
   app RAM or the LCD framebuffer through masked physical addresses;
@@ -1714,10 +1799,10 @@ programmability is the internal generated pixel/vertex program pair.
 | Capability | Observation | Evidence status |
 |---|---|---|
 | Path fill/stroke | Geometry builders, 64-bit vertex/path programs, stroke/fill coordinate records, coverage shaders | present `[STATIC][SDK]`; OpenVG requires it `[DOC]` |
-| Polygons / triangle-like primitives | CPU-side path builders `0x8C27AD6C`/`0x8C27B1E6` plus path shader stages `0x8C27C07E`/`0x8C27C87C`/`0x8C27C8DC`; no triangle primitive command | polygons are represented as paths, not as a native triangle primitive `[STATIC]` |
+| Polygons / triangle-like primitives | CPU-side path builders `0x8C27AD6C`/`0x8C27B1E6` plus path shader stages `0x8C27C07E`/`0x8C27C87C`/`0x8C27C8DC`; selector `50` draws path objects as fill (`0x8C281912`) or stroke (`0x8C281C64`); no native triangle primitive command is observed | polygons are represented as path objects, not as a native triangle primitive; path fill/stroke are not hardware-verified `[STATIC]` |
 | Image draw/blit | `0x8C26E3AA`, surface descriptors, image draw/transform builders, RGAH `bitBlt`/`drawImage` equivalents | present `[STATIC][SDK]` |
 | Affine transform | 3x3 float matrix register packets (`0x30F0/...`), `0x8C26E3AA` scale/rotate mode words | present `[STATIC][SDK]` |
-| Projective transform | RGAH `RGAH_projective` and `vshader_rect_projective`; DY800 matrix/vertex-program machinery supports 3x3 matrix writes | present at input/transform level `[SDK][STATIC]`; perspective-correct texture/depth behaviour is not observed |
+| Projective transform | RGAH `RGAH_projective` and `vshader_rect_projective`; DY800 matrix/vertex-program machinery supports 3x3 matrix writes in image mode `0x1401`, and normal image draw `0x270FAA` contains a projective corner-denominator check before list building | present for single-image quads at input/transform level `[SDK][STATIC]`; selector-66 projective draw is not hardware-verified on this device |
 | Alpha blending / compositing | `A00300F0` color/alpha packet; many blend/composite generators; RGAH blending modes; OpenVG compositing | present; exact blend equations not decoded `[STATIC][SDK]` |
 | Alpha mask / stencil-like mask | `0x8C278CB2` accepts 1/2/4/8-bit mask depth; `E7EA` expands bit masks; surface formats `0x6/0xA/0xB..0xE` accepted on mask path | planar alpha mask; not a depth/stencil buffer `[STATIC]` |
 | Gradients/LUT paints | `A0FF2000` uploads 256 words from four byte arrays or 32-bit words; RGAH has gradient-mask samples but no gradient opcode in headers | present at data path level `[STATIC]` |
@@ -1726,8 +1811,9 @@ programmability is the internal generated pixel/vertex program pair.
 | Triangles | No triangle primitive command, triangle-setup code path, triangle entry word or API enum found; RGAH/RGA OpenVG APIs expose path/rect/image operations only | not observed `[STATIC][SDK]` |
 | Depth buffer / depth test / Z | No depth format in descriptors, no depth/z command/register found | not observed `[STATIC]` |
 | Stencil buffer (bit-plane) | No stencil buffer format/test/opcode; only alpha/mask coverage path | not observed `[STATIC]` |
-| User-programmable shaders | Shader programs are generated internally (`pshader`/`vshader` generators), uploaded with fixed opcodes; internal `VG_GPU_LOCK_*_SHADER` names exist but no public add-in API/gateway | internal shader control present, public/user programmability not exposed `[STATIC]` |
-| 3D / perspective texture pipeline | No perspective-correct interpolation, depth, texture-filter or triangle state in observed descriptors/packets; OpenVG/2D API model | not present in DY800 firmware/SDK `[STATIC]` |
+| User-programmable shaders | Shader programs are generated internally (`pshader`/`vshader` generators), uploaded with fixed opcodes; embedded internal strings at `0x8C299BD0..0x8C299E68` include `VG_GPU_INIT_VERTEX_SHADER`, `VG_GPU_INIT_PIXEL_SHADER`, `VG_GPU_LOCK_VERTEX_SHADER`, `VG_GPU_LOCK_PIXEL_SHADER`, `VG_GPU_UNLOCK_*`, `VG_GPU_COUNT_FILL_LIST`, `VG_GPU_ALLOC_DISPLAY_LIST`, `VG_GPU_SET_FILL_LIST`, `VG_GPU_EXE_DISPLAY_LIST`, `VG_GPU_START_DRAWING`, `VG_GPU_WAIT_DL_READY`, `VG_GPU_GET_RENDERING_RECT`, `VG_GPU_DRAW_RECT`, `VG_GPU_FREE_DISPLAY_LIST`; these name internal library shader/display-list control only, `VG_EXTENSIONS` at `0x8C299E90` lists only `VG_KHR_EGL_image`, `VG_RE_query_resource`, `VG_RE_reset_gpu_resource`, and no public add-in API/gateway exposes them | internal shader/display-list control present, public/user programmability not exposed `[STATIC]` |
+| Native TRI/texture Image Renderer (SH7268/SH7269 class) | Public SH7268/SH7269 manuals describe a separate Image Renderer with display-list `TRI` drawing, source texture mapping, bilinear filtering and automatic texture coordinates; SH7734 block list has R-GPVG/2DG/VEU3F, and DY800 firmware contains no Image Renderer driver, `TRI` command, texture/bilinear register code or such strings | not present in DY800 firmware; public SH7268/69/SH7769 image-renderer feature is a different hardware block, not R-GPVG `[DOC][STATIC]` |
+| 3D / perspective texture pipeline | No perspective-correct triangle attribute interpolation, depth test, triangle state or texture LOD/mipmap state in observed descriptors/packets; a single image quad supports a 3x3 projective transform through image matrix mode `0x1401` (selector 66), while path/pattern paint matrices are affine; the OpenVG/2D API model has no triangle primitive | no general 3D pipeline; projective quad image draw exists at transform level `[STATIC][SDK]`; not hardware-verified on this device |
 
 The Renesas SH7734 R-GPVG chapter is not public. Negative findings above
 mean "not exposed or referenced in the DY800 firmware and public RGA
@@ -1735,13 +1821,21 @@ SDK".
 
 ### 6.1 Path and polygon protocol facts `[STATIC]`
 
-- Path fill/stroke geometry is prepared on the CPU (`0x8C2797D0`,
-  `0x8C2793B4`, `0x8C2791D2`, `0x8C279B82`/`9C50`) and emitted as path
-  records (`0x5901`/`0x5902` coordinates, `0x5800` path commands,
-  64-bit vertex-program block entries). Fill submission uses
+- Path command-stream processing and coordinate records are prepared on
+  the CPU (`0x8C279B82`/`9C50`, `0x8C27A2A4`/`0x8C27A3C6`,
+  `0x8C27AD6C`/`0x8C27B1E6`) and emitted as path records
+  (`0x5901`/`0x5902` coordinates, `0x5800` path commands,
+  64-bit vertex-program block entries). Selector `50` (target
+  `0x8C282F7E`) is the draw entry; `0x8C282320` maps paint modes
+  `1/2/3` to table `0x8C29A54C` entries `0/1/2`: stroke `0x8C281C64`,
+  fill `0x8C281912`, and fill+stroke `0x8C281FD4`. Fill submission uses
   `0x8C281A56` with estimator `0x8C27ACD0` and builder `0x8C27AD6C`;
-  stroke submission uses `0x8C281DEE` with estimator `0x8C27B198` and
-  builder `0x8C27B1E6`. Path command operand helpers `0x8C27A2A4`
+  stroke submission
+  uses `0x8C281DEE` with estimator `0x8C27B198` and builder `0x8C27B1E6`.
+  Selectors `72..78` are path/segment object and glyph-array helpers;
+  selectors `74`/`75` write six-word `{object, flags, x0, y0, x1, y1}`
+  segment records, and `77`/`78` draw those records through
+  `0x27933C`. Path command operand helpers `0x8C27A2A4`
   (8-bit stream) and `0x8C27A3C6` (16-bit stream) consume arbitrary
   opcode bytes from the path structure and emit `0x58000000|opcode`
   plus operand words. The composite vertex/path program is built once
@@ -1751,6 +1845,16 @@ SDK".
   select the fixed interpolation/format shader stages
   (`0x8C27C87C`/`0x8C27C8DC`; image-sourced paths add
   `0x8C27C07E`/`0x8C27C850`/`0x8C27C650`/`0x8C27C242`/`0x8C27BFF2`).
+- `0x8C26F0B2` mode `0x1B03` is the image/pattern-paint branch (for
+  example an image-sourced path fill). Paint-object classification
+  `0x8C28B54C` returns the stored paint type unchanged when it is not
+  solid `0x1B00` (or `0x1B01`/`0x1B02`) and the paint pattern pointer at
+  `+0xBC` is nonzero; `0x1B03` then emits the pattern/source surface
+  state and the image-source shader stages. Selector `57` attaches the
+  pattern source surface at paint `+0xBC` and adjusts its reference
+  count; clearing requires a null pattern handle. Paint creation
+  (`0x8C274A2E`) initializes the type to `0x1B00` and the pattern
+  pointer to zero.
 - `0x8C27037C` is a separate filtered-image stage: it uploads kernel
   data through `A0002000` and selects `0x8C27E21C` (2D kernel) or
   `0x8C27E504` (separable kernel); it is called by the filtered image
@@ -1759,7 +1863,8 @@ SDK".
   interpolation, texture coordinate/filter state, depth/stencil or
   per-triangle z-test command was found. The observed primitive/model
   evidence is limited to path records, rectangular image operations,
-  solid/gradient/LUT fills and planar masks. A three-vertex path is a path record, not a native triangle command.
+  solid/gradient/LUT fills and planar masks. A three-vertex path is a
+  path record, not a native triangle command.
 
 ## 7. Direct MMIO protocol contract `[STATIC]`
 
@@ -1863,9 +1968,11 @@ The sequences below are the packet subsets emitted by the observed
 4. `0x8C27DA46` appends destination-format clamp/convert shader words;
    the paired streams are uploaded with `A0xx9000`/`A0xx8000`.
 5. Commit with `A0000110 {0x80001001}` and `A0000040 {0x1818}` for a
-   plain RGB565 selector-0 draw. Transform/projective blits use
+   plain RGB565 selector-0 draw. Colour-matrix blits use
    `0x8C278174`/`0x8C26FF9C` with auxiliary half-float coefficients;
-   kernel-filtered draws use `0x8C277D30` with `0x8C27037C`, the
+   geometric/projective image draws use selector `66` and image-matrix
+   mode `0x1401` through `0x270FAA`/`0x27B400`; kernel-filtered draws use
+   `0x8C277D30` with `0x8C27037C`, the
    `A0002000` kernel upload, and the `0x8C27E21C`/`0x8C27E504` kernel
    program pair.
 
