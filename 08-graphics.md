@@ -914,8 +914,12 @@ with zero mismatches.
   append/modify data selectors `36..43`, path draw selector `50`
   (`1=stroke`, `2=fill`, `3=fill+stroke`), and segment/glyph selectors
   `72..78`. Path fill dispatches through table `0x8C29A54C` to
-  `0x8C281912` and path stroke to `0x8C281C64`; both use path matrix
-  mode `0x1400` and the active fill/stroke paint objects. Path create,
+  `0x8C281912` and path stroke to `0x8C281C64`; the primary handlers use
+  whole-path estimator/builder `0x8C27AA64`/`0x8C27AAC8` and fall back
+  to chunked `0x8C281A56`/`0x8C281DEE` (`0x8C27ACD0`/`0x8C27AD6C` and
+  `0x8C27B198`/`0x8C27B1E6`) when the work-slot check returns status
+  `1`. Both use path matrix mode `0x1400` and the active fill/stroke
+  paint objects. Path create,
   append, destroy and selector-50 fill mode `2` were hardware-exercised:
   12/24/200-triangle compound fills at 320x240 completed with fresh `S3`
   in about 5/5/16 ms, while 64 identical triangles took about 29 ms as
@@ -931,8 +935,12 @@ with zero mismatches.
   Renderer is a separate hardware block. Static analysis of the normal
   image-draw path also indicates a single image quad can use a 3x3
   projective transform through image matrix mode `0x1401`; a nonzero
-  third-row matrix completed with fresh `S3` and zero error on hardware,
-  but output pixels were not compared. Details are in
+  third-row matrix completed with fresh `S3` and zero error; projective
+  output changes substantially from identity on hardware, while
+  pixel-exact homography verification remains open. Identity pattern fill
+  is pixel-exact for a small 2-triangle path, and affine pattern
+  transforms through fill-paint matrix `0x1402` are verified; pattern
+  paint remains affine-only through firmware matrices. Details are in
   `11-rgpvg-protocol.md`.
 
 ### External BLT/Cmod2A accelerator `[STATIC][HW]`

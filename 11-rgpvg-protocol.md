@@ -1061,7 +1061,9 @@ the descriptor and ownership model above:
   selector `50` performs internal synchronization before returning.
   Pattern paint type `0x1B03` bound to a 240x160 source ran with the
   bound surface reference count unchanged (`0x10000002` before and
-  after) but latched `0x1002`; pattern output pixels were not compared.
+  after) but latched `0x1002` for the 200-triangle path; a small
+  2-triangle pattern fill is pixel-exact under the identity matrix
+  (section 5.6.1).
   CPU fixed-point reference rasterization of the tiled scenes took
   `51.6 ms` (`N=100`, 320x240), `61.9 ms` (`N=500`, 320x240) and
   `34.5 ms` (`N=500`, 240x160). On the 320x240 target, selector-66
@@ -1358,13 +1360,16 @@ the descriptor and ownership model above:
 | `0x8C278174` | validates source/dest bitmaps (`ED74`), converts a 20-float 4x4 RGBA colour-matrix plus offsets block through `0x8C27BD1E` half-float blocks, invokes `0x8C26FF9C` (auxiliary `0x9F00`/`0x8F00` upload, `E352`/`E2C0`, `E3AA`, `E02C`/`E170`, `E8CE`, `DA46`, `EADE`/`EA40`); CPU row fallback otherwise | colour-matrix image draw (4x4 RGBA plus offsets); geometric/projective transforms use the image matrix path |
 | `0x8C2788BE` | validates two surfaces, builds `270752` LUT fill; called from R-GPVG paths | gradient/LUT draw between surfaces |
 | `0x8C278CB2` | validates destination formats (`6`, `10`, `0xB..0xE`), mask depth `1/2/4/8`, calls `2709E2`; builds `E7EA` mask pattern | masked/alpha-table fill |
-| `0x8C281912` / `0x8C281C64` / `0x8C281FD4` | path draw dispatch targets from table `0x8C29A54C` (`{stroke, fill, fill+stroke}`), selected by `0x8C282320`; fill enters `0x8C281A56`, stroke enters `0x8C281DEE` | path fill / stroke / fill+stroke draw entries |
-| `0x8C281A56` / `0x8C281DEE` | parallel low-level submission paths using bitmap allocation `0x8C27248A`, list builders `0x8C27AD6C` (fill) / `0x8C27B1E6` (stroke), execution kick `0x8C27A98A`, and `0x8C26FA84` synchronization | path/fill list submission with allocated buffers |
+| `0x8C281912` / `0x8C281C64` / `0x8C281FD4` | path draw dispatch targets from table `0x8C29A54C` (`{stroke, fill, fill+stroke}`), selected by `0x8C282320`; primary fill uses whole-path estimator `0x8C27AA64`, builder `0x8C27AAC8`, executor `0x8C27A98A`, callback `0x8C28B7A6`, state builder `0x8C26F0B2`, wait `0x8C26DC94`, and `0x8C26FA84`; primary stroke/fill+stroke follow the same pattern (`0x8C27AA64`/`0x8C27AAC8` mode 1/3) | path fill / stroke / fill+stroke draw entries (primary and fallback) |
+| `0x8C281A56` / `0x8C281DEE` | fallback/chunked submission wrappers called when the primary work-slot check reports status `1`; use bitmap allocation `0x8C27248A`, estimators `0x8C27ACD0` (fill) / `0x8C27B198` (stroke), list builders `0x8C27AD6C` (fill) / `0x8C27B1E6` (stroke), execution kick `0x8C27A98A`, and `0x8C26FA84` synchronization | chunked path/fill list submission with allocated buffers |
 | `0x8C2793B4`/`2797D0`/`2796B2` etc. | path-object lookup, per-segment record access and glyph/segment draw helpers; `0x2796B2`/`0x2797D0` call `0x27933C`, which dispatches typed path objects to `0x282320` and image objects to `0x270FAA` | path-object and glyph/segment support |
 
 The high-level dispatcher entries (`0x8C273CF6`, `0x8C270FAA`,
 `0x8C281A56`, `0x8C281DEE`) are identified by their observable packet
-sequences and descriptor fields.
+sequences and descriptor fields. `0x8C281A56`/`0x8C281DEE` are the
+chunked retry paths reached from the primary draw handlers
+`0x8C281912`/`0x8C281C64` when `0x8C26DC94` reports status bit 0
+(`status & 0xFFFEFFFF == 1`), not the normal fill/stroke entry path.
 
 ### 5.3.1 Selector API table `[STATIC]`
 
@@ -1464,10 +1469,17 @@ by hardware/static observations or relevant to rendering:
   callback)`. `0x8C282320` requires `path_obj+0x30 > 0` (nonzero segment
   count) and dispatches through the three-entry table at `0x8C29A54C`,
   indexed by `mode - 1`: `[0]=0x8C281C64` stroke, `[1]=0x8C281912`
-  fill, `[2]=0x8C281FD4` fill+stroke. The fill entry uses estimator
-  `0x8C27ACD0` and builder `0x8C27AD6C`; the stroke entry uses `0x8C27B198` and `0x8C27B1E6`.
-  Both call execution `0x8C27A98A` and the fill-state/pixel-shader/tile
-  submission helper `0x8C26F0B2`, then `0x8C26DC94` and `0x8C26FA84`.
+  fill, `[2]=0x8C281FD4` fill+stroke. Primary fill (`0x8C281912`, mode
+  2) estimates with `0x8C27AA64`, allocates with `0x8C26D88E`, builds
+  with `0x8C27AAC8`, executes with `0x8C27A98A`, runs callback
+  `0x8C28B7A6`, builds state with `0x8C26F0B2`, checks/programs the
+  work slot with `0x8C26DC94`, and finishes with `0x8C27B6FA`/
+  `0x8C26FA84`; if `0x8C26DC94` returns status `1` it invokes the
+  chunked fallback `0x8C281A56` (estimator `0x8C27ACD0`, builder
+  `0x8C27AD6C`). Primary stroke (`0x8C281C64`, mode 1) and fill+stroke
+  (`0x8C281FD4`, mode 3) use the same whole-path `0x8C27AA64`/
+  `0x8C27AAC8` builders and fall back to `0x8C281DEE` (estimator
+  `0x8C27B198`, builder `0x8C27B1E6`) or the fill/stroke fallback pair.
   Fill and stroke use the active paint objects at context `+0xB84` and
   `+0xB80` (selector `53`) and the path matrix mode `0x1400`. The path
   command-stream helper `0x8C27A2A4` emits raw command bytes as
@@ -1552,8 +1564,10 @@ matrix API using OpenVG-style parameter IDs:
   `+0xBC` for the pattern surface object. For pattern paint (`0x1B03`
   with a non-null pattern surface), `0x28B54C` selects the pattern path
   and `0x28B5F4` combines the fill/stroke paint matrix
-  (`0x1402`/`0x1403`) with the image matrix (`0x1401`) through
-  `0x28D8D8` into context `+0x1EC`. Selectors 51..57 were exercised on
+  (`0x1402`/`0x1403`) with the **path matrix** (`0x1400`, the callback
+  argument from `0x8C28B7A6`, not the image matrix `0x1401`) through
+  `0x28D8D8`/`0x28D914` into the inverse-affine block at context
+  `+0x1EC`. Selectors 51..57 were exercised on
   hardware with the expected paint-handle, colour, pattern-reference
   and active-slot transitions (`5.1.2`). The fill-state builder
   `0x28B812` only calls `0x28B5F4` to load paint when image mode
@@ -1818,13 +1832,121 @@ geometric transforms use the image matrix path.
   stroke/fill+stroke modes (`0x8C281C64`/`0x8C281FD4`), segment/glyph
   selectors `72..78`, non-normal image/paint mode output pixels through
   `0x270FAA`/`0x26F0B2` (`0x1B00..0x1B03` fill-state paint branches,
-  including pattern-paint output pixels); selector-66 projective matrix
-  output pixels; selector 79 colour-matrix pixel output; coherent GPU/CPU
+  including pixel-exact projective pattern-paint output; pixel-exact
+  projective selector-66 output is not yet confirmed);
+  selector 79 colour-matrix pixel output; coherent GPU/CPU
   access to app RAM or the LCD framebuffer through masked physical
   addresses; a full 480x320 contiguous R-GPVG target; the selector-66
   completion fence; and sustained R-GPVG image-draw frame timing.
   Full-frame presentation via 2D-DMAC and direct LCDC double-buffering is
   covered in `08-graphics.md`.
+
+### 5.6.1 Path-fill work limits, direct display-list submission and textured fills `[STATIC][HW]`
+
+- **Primary fill call chain and `0x1002` `[STATIC]`.** `0x8C281912`
+  runs `8C26DAA2` (lock), `0x8C27AA64(ctx, path_obj, 2)` (whole-path
+  word estimate), `0x8C26D88E(words, &cpu_ptr, &gpu_ptr)` (pool
+  allocation `(words*4 + 0x27) & ~0x1F`), `0x8C27AAC8(cpu_ptr, ctx,
+  matrix, path_obj, 2)` (list builder; returns toggled work-slot index
+  0/1), `0x8C27A98A(gpu_ptr, slot)`, callback `0x8C28B7A6(ctx, matrix,
+  2)`, `0x8C26F0B2(ctx+0xBD8)`, and `0x8C26DC94(slot)`. A masked status
+  of `0` (`status & 0xFFFEFFFF == 0`) copies the slot descriptor via
+  `0x8C27B6FA`/`0x8C26FA84`, frees the list with `0x8C26D9D0`, and
+  unlocks `0x8C26DAE2`; masked status `1` transfers to the chunked
+  `0x8C281A56` path; other statuses free the list and return failure,
+  which selector `50` (`0x8C282FE4`) latches as context error `0x1002`.
+  Failure of `0x8C26D88E` also leads to `0x1002` without a draw.
+- **Exact `0x8C26DC94` work-slot limit and register roles
+  `[STATIC][HW]`.** `0x8C26DC94(slot)` waits on `S4 & 0x40A`, tests
+  `S4` bit `0x200` (reflected in status bit `0x10000` and slot reset),
+  reads `FE6020FC`, and if bit 31 is set takes `N = FE6020FC & 0xFFF`,
+  computes `sz = (2*N + 0x47) & ~0x3F`, and divides the configured
+  product `0x8C6B46C4 * 0x8C6B46C8` (runtime values `0xE0 * 0x40 =
+  0x3800`) by `sz` through `0x8C0B0024`. It sets status bit `0x20000`
+  when `N > 0x1FC` or the quotient is `< 16`; together these reduce to
+  `N <= 444 (0x1BC)` and `sz <= 0x380`. On success it writes
+  `+0x207C = sz` and `+0x20F8 = (sz - 8) >> 1`, fills both work-slot
+  descriptors with `((quotient & ~7) - 8, sz)`, and toggles slot state.
+  RZA1H register macros identify `FE6020FC` as
+  `VG_REG_VAD_MAXECNTR` (bit 31 `OVFLW`, low-12 `MAXECNT` field
+  `0xFFF`), `FE6020F8` as `MAXECNTSR`, `FE60207C` as `WSTR`,
+  `FE602070` as `DLSAR`, `FE602000` as `SCLR`, and `FE602020` as
+  `ADREXTR`. The `0x1FC` and quotient checks are firmware guards; the
+  configured `0x3800` budget is driver state, while the hardware
+  `MAXECNT` field is 12-bit. Hardware fills show overflow failures with
+  `FE6020FC` bit 31 set when the generated/clipped work-list count
+  exceeds these bounds; the count depends on geometry, target extent
+  and prior work-buffer state rather than input triangle count alone.
+  A 2-triangle full-target path can succeed at `320x240` in some states
+  while 4/8/16-triangle tessellations fail with `0x1002` and
+  `MAXECNT=0x351/0x400`, so the 508/444 limits are not architectural
+  limits. `[HW]`
+- **Direct display-list submission, reuse and coordinate patching
+  `[STATIC][HW]`.** The per-draw list is ordinary P3 memory; the builder
+  writes the slot header `0x14000000 | (0x4000 << slot)`, register-write
+  records (`0x1900xx`), geometry records (`0x5901`/`0x5902` etc.), and
+  program-block references. `0x8C27A98A` executes a list by writing
+  `gpu_ptr` to `+0x2070`, `gpu_ptr & 0xE0000000` to `+0x4020`, and
+  `0x107 | (slot << 3)` to `+0x2000`. `0x8C26D88E`/`0x8C26D9D0`
+  allocate and free the list per draw; a retained list can be replayed
+  and produces the same pixels as the public draw when built with the
+  same helper sequence (a prior selector-50 draw seeds `ctx+0xBC8`).
+  S16 path records contain packed `(x<<16)|y` coordinate words; patching
+  those words in a retained list and replaying changes the rendered
+  geometry. `0x8C26F0B2` still runs per draw and re-emits paint/state and
+  program-upload packets, and `0x8C28B7A6` rebuilds paint/fill state, so
+  persistent-state reuse must preserve or reproduce those packets.
+  `[HW]`
+- **Selectors `72..78` do not provide a lighter geometry submission
+  path `[STATIC]`.** They create segment-record objects (`72`/`73`),
+  write/clear six-word `{object, flags, x0, y0, x1, y1}` records
+  (`74`/`75`/`76`), and draw one/array via `0x27933C` (`77`/`78`),
+  which dispatches typed path objects to the same `0x282320` path draw
+  pipeline (or image objects to `0x270FAA`). They are not a tessellator,
+  batched triangle primitive, or bypass of path builders.
+- **Textured/perspective triangle options `[STATIC][HW]`.** There is no
+  public native triangle or texture API. The only textured path fill is
+  pattern paint (`paint+0x18 = 0x1B03` plus selector `57` pattern
+  surface at `paint+0xBC`). `0x28B54C` classifies the paint; `0x28B5F4`
+  combines the fill/stroke paint matrix (`0x1402`/`0x1403`) with the
+  path matrix (`0x1400`, not image matrix `0x1401`) into `ctx+0x1EC`,
+  builds pattern transform state (`0x28B328`/`0x28B3B0`), and
+  `0x28B0B6` contains reciprocal/perspective coordinate math and
+  orientation branches (`0x1D00..0x1D03`). `0x26F0B2` mode `0x1B03`
+  emits source-surface and TX1-page (`0x300`) packets and image-source
+  shader stages (`0x27C07E`/`0x27C850`/`0x27C650`/`0x27C242`/
+  `0x27BFF2`). Raw matrix slots hold nine column-major floats at
+  `+4..+36` (`m00,m10,m20, m01,m11,m21, m02,m12,m22`); `0x28D59A`
+  converts raw matrices to inverse companion blocks (`0x28D150`/
+  `0x28D194` slot mapping), and `0x28D914` multiplies them in
+  column-major order while forcing the result row 2 to `[0,0,1]`.
+  Selector 22 forces non-image matrices to affine (projective input is
+  discarded); image mode `0x1401` preserves the 3x3 form and selector 66
+  supports projective image-quad draw (`0x270FAA`/`0x27B400`/`0x27B5BC`
+  with corner-denominator check). Hardware-verified textured-fill facts:
+  identity pattern fill is pixel-exact for a 2-triangle path; selector
+  26 scale(2,2) through `0x1402` matches `source(x>>1,y>>1)`; selector
+  25 translate(20,10) through `0x1402` matches `source(x-20,y-10)` over
+  the covered region; independent per-triangle affine pattern fills
+  work by changing `0x1402` without rebuilding a retained list; the
+  drawn source image is cropped to its transformed rectangle; selector
+  66 affine diag(2,2) matches `source(x>>1,y>>1)` exactly. Selector 66
+  projective mode produces a substantially different image from
+  identity, but pixel-exact inverse-homography verification remains
+  open due to the pixel-centre convention. Pattern-fill projective
+  transforms are blocked by the affine-only paint/path composition;
+  directly overwriting `ctx+0x1EC` and re-running `0x8C28B0B6` with flag
+  `0x80` did not produce the expected projective mapping, so
+  perspective-correct textured path triangles would require a direct
+  shader/TX path. There is no depth/z buffer or per-pixel rejection, no
+  texture LOD/mipmap or image-filter stage in pattern paint (image
+  filtering is the separate convolution path `0x277D30`), and no native
+  per-vertex UV attribute for a single multi-triangle path. `[HW]`
+- **Measured path-fill throughput `[HW]`.** Flat solid path fills reach
+  about 5.9-7.1 Mpx/s at `160x120` and `240x160`; a batched
+  12-triangle pattern-filled path reaches about 2.4-2.9 Mpx/s; separate
+  pattern draws with per-triangle matrices cost about 0.70 ms/draw at
+  both sizes. `[HW]`
 
 ## 6. Capability summary `[STATIC][SDK][DOC]`
 
@@ -1834,10 +1956,10 @@ programmability is the internal generated pixel/vertex program pair.
 | Capability | Observation | Evidence |
 |---|---|---|
 | Path fill/stroke | Geometry builders, 64-bit vertex/path programs, stroke/fill coordinate records, coverage shaders | present `[STATIC][SDK]`; OpenVG requires it `[DOC]`; fill mode `2` exercised on hardware `[HW]` |
-| Polygons / triangle-like primitives | CPU-side path builders `0x8C27AD6C`/`0x8C27B1E6` plus path shader stages `0x8C27C07E`/`0x8C27C87C`/`0x8C27C8DC`; selector `50` draws path objects as fill (`0x8C281912`) or stroke (`0x8C281C64`) | polygons are represented as path objects; compound triangle path fill exercised on hardware with error `0x1002` on large batches `[STATIC][HW]` |
+| Polygons / triangle-like primitives | CPU-side whole-path builder `0x8C27AAC8` (estimator `0x8C27AA64`) with chunked fallback `0x8C27AD6C`/`0x8C27B1E6` (`0x8C27ACD0`/`0x8C27B198`), plus path shader stages `0x8C27C07E`/`0x8C27C87C`/`0x8C27C8DC`; selector `50` draws path objects as fill (`0x8C281912`) or stroke (`0x8C281C64`) | polygons are represented as path objects; compound triangle path fill exercised on hardware with error `0x1002` on large batches `[STATIC][HW]` |
 | Image draw/blit | `0x8C26E3AA`, surface descriptors, image draw/transform builders, RGAH `bitBlt`/`drawImage` equivalents | present `[STATIC][SDK]` |
 | Affine transform | 3x3 float matrix register packets (`0x30F0/...`), `0x8C26E3AA` scale/rotate mode words | present `[STATIC][SDK]` |
-| Projective transform | RGAH `RGAH_projective` and `vshader_rect_projective`; DY800 matrix/vertex-program machinery supports 3x3 matrix writes in image mode `0x1401`, and normal image draw `0x270FAA` contains a projective corner-denominator check before list building | present for single-image quads at input/transform level `[SDK][STATIC]`; selector-66 completes with a nonzero third-row matrix on hardware, but output pixels were not compared `[HW]` |
+| Projective transform | RGAH `RGAH_projective` and `vshader_rect_projective`; DY800 matrix/vertex-program machinery supports 3x3 matrix writes in image mode `0x1401`, and normal image draw `0x270FAA` contains a projective corner-denominator check before list building | present for single-image quads at input/transform level `[SDK][STATIC]`; selector-66 projective output changes on hardware but pixel-exact homography verification is still open; path pattern paint is affine-only through firmware matrices `[STATIC][HW]` |
 | Alpha blending / compositing | `A00300F0` color/alpha packet; many blend/composite generators; RGAH blending modes; OpenVG compositing | present; exact blend equations not decoded `[STATIC][SDK]` |
 | Alpha mask | `0x8C278CB2` accepts 1/2/4/8-bit mask depth; `E7EA` expands bit masks; surface formats `0x6/0xA/0xB..0xE` accepted on mask path | planar alpha mask `[STATIC]` |
 | Gradients/LUT paints | `A0FF2000` uploads 256 words from four byte arrays or 32-bit words; RGAH gradient-mask samples | present at data path level `[STATIC]` |
@@ -1858,10 +1980,11 @@ summarize the DY800 image and public SDK evidence.
   64-bit vertex-program block entries). Selector `50` (target
   `0x8C282F7E`) is the draw entry; `0x8C282320` maps paint modes
   `1/2/3` to table `0x8C29A54C` entries `0/1/2`: stroke `0x8C281C64`,
-  fill `0x8C281912`, and fill+stroke `0x8C281FD4`. Fill submission uses
-  `0x8C281A56` with estimator `0x8C27ACD0` and builder `0x8C27AD6C`;
-  stroke submission
-  uses `0x8C281DEE` with estimator `0x8C27B198` and builder `0x8C27B1E6`.
+  fill `0x8C281912`, and fill+stroke `0x8C281FD4`. The primary fill/
+  stroke/fill+stroke handlers estimate with `0x8C27AA64` and build with
+  `0x8C27AAC8` (modes 2/1/3); on work-slot status `1` fill falls back
+  to `0x8C281A56` (estimator `0x8C27ACD0`, builder `0x8C27AD6C`) and
+  stroke to `0x8C281DEE` (estimator `0x8C27B198`, builder `0x8C27B1E6`).
   Selectors `72..78` are path/segment object and glyph-array helpers;
   selectors `74`/`75` write six-word `{object, flags, x0, y0, x1, y1}`
   segment records, and `77`/`78` draw those records through
