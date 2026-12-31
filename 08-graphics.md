@@ -956,12 +956,24 @@ with zero mismatches.
   the same-loop path baseline (earlier ~1.4 ktri/s), because uncached P3
   span generation/writes plus state and synchronization dominate. Raw
   FIFO two-slot batching reduces only the completion fence (about 6-9%
-  on tested 64x48 workloads), raw rectangles still require work-buffer
-  spans, and patching `VAD_EDCLR` to `0` removes edge coverage instead
-  of giving a faster non-AA path. Validated IFC/SFC profiles improve the
-  same raw triangle workload from ~1.07 ktri/s stock to ~1.80 ktri/s
-  (`IFC=1/SFC=1`), still dominated by CPU span generation/writes and
-  per-triangle state submission. Details are in `11-rgpvg-protocol.md`.
+  on tested 64x48 workloads). Direct rectangles do not need work-buffer
+  spans when the `0x8C26EDE0` fill-state setup precedes `0x8C26EE5E`/raw
+  `D8000000`; batched 512-rectangle workloads reached ~81 krect/s
+  (`15.6 Mpx/s`) stock and ~95 krect/s (`18.2 Mpx/s`) at `IFC=1/SFC=1`
+  with pixel-identical output. Patching `VAD_EDCLR` to `0` alone blanks
+  edge coverage, but setting `VG_RENDERING_QUALITY` (`0x1103`) to
+  `0x1200` or `0x1201` disables AA coherently in the pixel shader and
+  RMR0/EDCLR; hard-edged triangles render correctly and solid path fill
+  took ~17-20% fewer ticks than `0x1202` (pattern fill ~6-7% fewer).
+  Work-buffer-free selector-66 textured image draws are exact
+  (~4.0 Mpx/s over eight 64x48 full-frame draws), but no verified
+  two-texture mask-times-pattern combine was found (a supplied second
+  surface replaced the pattern output; multiply blend mode drew
+  nothing), so work-buffer-free textured triangles remain blocked.
+  Validated IFC/SFC profiles improve the raw triangle workload from
+  ~1.07 ktri/s stock to ~1.80 ktri/s (`IFC=1/SFC=1`), still dominated by
+  CPU span generation/writes and per-triangle state submission. Details
+  are in `11-rgpvg-protocol.md`.
 
 ### External BLT/Cmod2A accelerator `[STATIC][HW]`
 
