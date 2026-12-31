@@ -949,7 +949,13 @@ with zero mismatches.
   independent textured triangle); scanline edge-buffer limits follow the
   Renesas US9672643/JP2013015952A band model `align_up(8+2*E,64)`, while
   the firmware `444/508` limits are band guards rather than the 12-bit
-  hardware `MAXECNT` field. Details are in `11-rgpvg-protocol.md`.
+  hardware `MAXECNT` field. The per-subline work-buffer layout has been
+  decoded and CPU-generated span buffers submitted directly through
+  `0x8C26FA84` pixel-identically; on eight tiled independently textured
+  triangles this hybrid measured ~0.50 ktri/s versus ~0.96 ktri/s for
+  the same-loop path baseline (earlier ~1.4 ktri/s), because uncached P3
+  span generation/writes plus state and synchronization dominate.
+  Details are in `11-rgpvg-protocol.md`.
 
 ### External BLT/Cmod2A accelerator `[STATIC][HW]`
 

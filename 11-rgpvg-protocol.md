@@ -2009,13 +2009,67 @@ geometric transforms use the image matrix path.
   for antialiasing. The firmware's `N<=444`/aligned `sz<=0x380` guard is
   a 16-scanline band budget check, not the 12-bit hardware
   `MAXECNT=0xFFF` limit; overflowing submissions report hardware count
-  values well below 4095. No public mechanism was established for
-  injecting CPU-generated edge records directly into the pixel stage, and
-  horizontal subdivision reduces buffer pressure but not the dominant
-  per-submission CPU/state/synchronization cost. `VAD_SYNCWC`,
-  `VAD_SYNCVF` and `VAD_JUMP` exist in the RZA1H SDK header but no
-  extracted driver path emits them; display-list chaining/hardware
-  dependency use remains unverified. `[HW]`
+  values well below 4095. Horizontal subdivision reduces buffer pressure
+  but not the dominant per-submission CPU/state/synchronization cost; a
+  direct CPU-generated span-buffer route to the pixel stage does exist
+  (below), but is slower than hardware geometry for independent
+  triangles. `VAD_SYNCWC`, `VAD_SYNCVF` and `VAD_JUMP` exist in the
+  RZA1H SDK header but no extracted driver path emits them;
+  display-list chaining/hardware dependency use remains unverified.
+  `[HW]`
+- **Recovered work-buffer layout and direct pixel-stage injection
+  `[STATIC][HW]`.** Two `0xE000`-byte work slots are backed at P3
+  `0xD1092000` and `0xD1084000` (slot descriptor `+0x10`; `WBAR` readback
+  reports `0x11092000`/`0x11084000`). Scanlines are stored in 0x200-byte
+  pairs indexed by `pair = y >> 1` at `pair * 0x200`: offsets
+  `+0x00..+0x3F` hold eight 8-byte subline headers and
+  `+0x40..+0x7F` eight 8-byte edge entries for logical rows `2*pair` and
+  `2*pair+1`, each with four vertical AA subsamples at
+  `y + (2k+1)/8`. The remaining `+0x80..+0x1FF` of each pair was zero
+  for the observed simple paths. Each header is 8 bytes with a zero high
+  word and low word at `+0x04` giving the edge coordinate count (`2` for
+  one span, `4` for two spans, `0` empty). Edge coordinates are 16-bit
+  values right-aligned within the 8-byte entry; a span is
+  `(right, left|0x4000)` with the right coordinate un-flagged and the
+  left coordinate carrying bit 14 (a single span fills the low word as
+  `(right<<16)|(left|0x4000)`; two spans fill all four 16-bit fields
+  with the rightmost span first). Coordinates are quantized as
+  `q = ceil(x*4 - 0.5)` (round-half-down at quarter-pixel units from the
+  exact rational edge intersection at the AA sample y), with spans
+  clipped to target x in `[0,4*W]` and rows clipped to target y bounds.
+  The pixel stage consumes the header counts (clearing them to `0`) while
+  leaving span data; a zero-header buffer draws nothing. Restoring the
+  header counts and invoking `0x8C26FA84` with the path bounding-box desc
+  and slot index renders the stored spans without executing any vector
+  geometry display list. CPU-generated buffers matched hardware path
+  output in pixel count and hash for solid triangles (including an
+  odd-`ymin` triangle), a single textured triangle, all eight tiled
+  translated-texture triangles, and the complete 32-draw benchmark frame.
+  For changed paint matrices the fill callback `0x8C28B7A6` and state
+  builder `0x8C26F0B2` must still run, and the path matrix mode must be
+  restored to `0x1400` before calling them; shader/TX state persists
+  across draws when no paint state changes. `[STATIC][HW]`
+- **CPU-generated edge-buffer benchmark and blockers `[HW]`.** On an
+  eight-triangle, four-frame (32-draw) independently textured `160x120`
+  workload, the normal path-draw baseline measured 1094 ticks total
+  (`33.4 ms`, ~0.96 ktri/s in the same measurement loop; earlier
+  separate-draw measurements were ~1.4 ktri/s). The CPU-generated-buffer
+  path was pixel-identical but measured 2111 ticks (`64.4 ms`, ~0.50
+  ktri/s): 1116 ticks (53%) in CPU span generation and writes to the
+  uncached P3 work area, 254 ticks (12%) in per-draw state callback plus
+  `0x8C26FA84` submission, 331 ticks (16%) waiting for pixel `S3`
+  completion, and the remainder in matrix/guard/wrapper work. Even with
+  zero CPU-generation cost the residual path is ~995 ticks (~0.95 ms per
+  draw, ~1.05 ktri/s), only ~10% faster than the same-loop baseline and
+  below the earlier ~1.4 ktri/s result. Vector geometry is therefore not
+  the dominant cost for small independently textured triangles;
+  per-draw state/synchronization and, for CPU-generated buffers, writing
+  per-subline headers and spans to uncached P3 memory dominate. The
+  recovered format covers tested single-span and two-span scans at
+  `160x120`; larger edge counts, general multi-contour paths, left/top
+  clipping, and coverage/mask interactions are not exhaustively decoded,
+  and no batched multi-triangle independent-texture submission was
+  established. `[HW]`
 
 ## 6. Capability summary `[STATIC][SDK][DOC]`
 
