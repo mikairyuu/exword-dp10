@@ -2070,6 +2070,60 @@ geometric transforms use the image matrix path.
   clipping, and coverage/mask interactions are not exhaustively decoded,
   and no batched multi-triangle independent-texture submission was
   established. `[HW]`
+- **Raw FIFO draw sequence, two-slot batching and rectangle behavior
+  `[STATIC][HW]`.** The per-draw sequence emitted by `0x8C26FA84` is:
+  write `FE60400C = 1 << slot`, then FIFO words
+  `A0010020 {slot+0x10, slot+0x08}`, `A0000054 {slot}`, `D8000000`,
+  packed min `(x0<<16)|y0`, packed max
+  `((x1-1)<<16)|(y1-1)`, and `0x080080A6`. RZA1H `render` variants use
+  the same `D8000000` plus packed bounds with `08008002/06/22/26/86`
+  and `finish`/`finishAsync` append one raw `0` FIFO word. Direct raw
+  `D8000000` sequences without a valid edge work buffer drew no pixels
+  for all tested variants (`A6/22/26/02/06/86/66/00`); rectangle
+  primitives still consume work-buffer span coverage and must be fed
+  CPU-generated rectangle spans. The direct 9-word sequence reproduced
+  hardware triangle output pixel-exactly. Queuing two raw draws using
+  the two work slots before one raw-`0` fence was pixel-exact against
+  single-draw fencing. On 64x48 batches: 16 rectangle draws were
+  81 ticks (`2.47 ms`, ~6.5 krect/s, 3.57 Mpx/s effective coverage) with
+  one draw/fence and 76 ticks (`2.32 ms`, ~6.9 krect/s, 3.81 Mpx/s)
+  with two draws/fence (completion wait 60 -> 48 ticks); eight textured
+  triangle draws were 265 ticks (`8.09 ms`, ~0.99 ktri/s, 0.68 Mpx/s)
+  with one draw/fence and 244 ticks (`7.45 ms`, ~1.07 ktri/s,
+  0.74 Mpx/s) with two draws/fence (completion wait 38 -> 21 ticks;
+  CPU generation unchanged at 127 ticks and submission ~96 ticks).
+  Batching amortizes only the completion fence; CPU span generation and
+  per-triangle state refresh still dominate. `[STATIC][HW]`
+- **Genuine AA-disable via work-list patch `[HW]`.** Patching the single
+  path-list register write `0x1900208C` payload from `1` to `0` made
+  `VAD_EDCLR` read back `0` before and after the draw. The enabled AA
+  triangle produced 668 non-background pixels: 549 pure fill pixels and
+  119 blended edge pixels. With the patched list, `VAD_EDCLR` stayed `0`
+  and the draw produced zero non-background pixels (unchanged background
+  hash), with no hard-edge coverage alternative. Writing `EDCLR=0`
+  before the unmodified list was overwritten back to `1` by the list and
+  reproduced the AA result. Thus clearing `VAD_EDCLR.AAENB` in this path
+  removes edge coverage entirely rather than producing faster
+  non-antialiased coverage; no AA-off performance mode was found. `[HW]`
+- **Validated IFC/SFC clock-profile scaling `[HW]`.** Applying only
+  stock `0x0F202203`, `IFC=1/SFC=2` `0x0F102203`, and `IFC=1/SFC=1`
+  `0x0F101203` while interrupts were masked (with stock restored and
+  CPG/BSC/MSTPCR verified after each) gave pixel-identical results on
+  the same raw-FIFO workloads. Sixteen rectangle draws: 76 ticks
+  (`2.32 ms`, ~6.9 krect/s, 3.81 Mpx/s) stock, 64 ticks (`1.95 ms`,
+  ~8.2 krect/s, 4.51 Mpx/s) at IFC=1/SFC=2, and 52 ticks (`1.59 ms`,
+  ~10.1 krect/s, 5.57 Mpx/s) at IFC=1/SFC=1; span generation was
+  24/13/11 ticks and completion wait 48/48/37 ticks. Eight textured
+  triangle draws: 244 ticks (`7.45 ms`, ~1.07 ktri/s, 0.74 Mpx/s)
+  stock, 156 ticks (`4.76 ms`, ~1.68 ktri/s, 1.16 Mpx/s) at
+  IFC=1/SFC=2, and 146 ticks (`4.46 ms`, ~1.80 ktri/s, 1.24 Mpx/s) at
+  IFC=1/SFC=1; CPU generation was 127/65/64 ticks, state+submission
+  96/70/65 ticks, and completion wait 21/21/16 ticks. IFC is the main
+  gain for CPU generation and submission; SFC gives a smaller further
+  gain in memory/submission/completion. Even the best profile remains
+  below 2 ktri/s for independently textured triangles, with CPU span
+  generation, uncached P3 writes, and per-triangle state upload
+  dominant; no order-of-magnitude path was found. `[HW]`
 
 ## 6. Capability summary `[STATIC][SDK][DOC]`
 

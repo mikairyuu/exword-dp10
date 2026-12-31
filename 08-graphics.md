@@ -954,8 +954,14 @@ with zero mismatches.
   `0x8C26FA84` pixel-identically; on eight tiled independently textured
   triangles this hybrid measured ~0.50 ktri/s versus ~0.96 ktri/s for
   the same-loop path baseline (earlier ~1.4 ktri/s), because uncached P3
-  span generation/writes plus state and synchronization dominate.
-  Details are in `11-rgpvg-protocol.md`.
+  span generation/writes plus state and synchronization dominate. Raw
+  FIFO two-slot batching reduces only the completion fence (about 6-9%
+  on tested 64x48 workloads), raw rectangles still require work-buffer
+  spans, and patching `VAD_EDCLR` to `0` removes edge coverage instead
+  of giving a faster non-AA path. Validated IFC/SFC profiles improve the
+  same raw triangle workload from ~1.07 ktri/s stock to ~1.80 ktri/s
+  (`IFC=1/SFC=1`), still dominated by CPU span generation/writes and
+  per-triangle state submission. Details are in `11-rgpvg-protocol.md`.
 
 ### External BLT/Cmod2A accelerator `[STATIC][HW]`
 
