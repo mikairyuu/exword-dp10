@@ -1222,8 +1222,11 @@ the descriptor and ownership model above:
   (standalone 34 and 39 ticks), while 2x VEU and DMAC scaling
   serialized (321 ticks total versus 164/164 standalone) because of
   shared SDRAM bandwidth. Continuous-mode LCDC with side A/B register
-  flipping sustains 120 changing frames at 528-530-tick intervals with
-  3% CPU presentation work and atomic frame-end buffer switches.
+  flipping uses identical 528x320/stride-1056 geometry on both sides and
+  scans each buffer from its base (only `MLDSA1R` may differ; the centered
+  2D-DMAC destination is base `+0x30`); earlier mismatched-stride runs
+  completed flips but rolled visibly on the panel. The corrected path
+  gives stable, non-rolling atomic frame-end buffer switches.
   2D-DMAC 1:1 copies take `0x191` ticks for 600 8x8 rectangles and
   `0x97` ticks for 128 16x16 rectangles; Cmod2A 1bpp expansion takes
   `0x24B` ticks for 600 8x8 tiles (CPU LUT `0x70`) and `0x1C9` ticks

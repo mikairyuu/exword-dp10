@@ -316,28 +316,26 @@ RGB565 output in the following operations:
   returns `1`.
 - The SH7724 2D-DMAC scales RGB565 240x160 to 480x320 pixel-exactly
   (`MIS=0` over 153,600 pixels): a P3 source at `0xD1000000` scales
-  into centered LCD physical `0x0CA00030` in `0xA0`-`0xA6` ticks
-  (~4.9-5.1 ms) standalone and 232-250 ticks (~7.1-7.6 ms) during
-  concurrent LCDC scanout. A second 480x320 RGB565 framebuffer is
-  available from the OS P2 heap (`0x8C0B0CF0(0x4B000,0)` returns
-  `0xADD3B000`, physical `0x0DD3B000`; `0x8C0B0C48` frees it) and is
-  CPU-, 2D-DMAC- and direct-LCDC-accessible. Double-buffering this heap
-  framebuffer and the centered LCD framebuffer over 300 changing
-  frames sustains 60 fps: free-running average 485 ticks/frame
-  (~14.8 ms, 67.5 fps), 546-tick-paced average 547 ticks/frame
-  (~16.7 ms, 59.9 fps), with ~18.5 ticks/frame (~0.56 ms, 3% at
-  60 fps) CPU presentation work. Direct LCDC 480x320 transfer is
+  into centered LCD physical `0x0CA00030` (24-pixel margins, 1056-byte
+  row stride) in `0xA0`-`0xA6` ticks (~4.9-5.1 ms) standalone and
+  232-250 ticks (~7.1-7.6 ms) during concurrent LCDC scanout. A second
+  full 528x320 RGB565 framebuffer (`0x52800` bytes, stride 1056) is
+  available from the OS P2 heap (`0x8C0B0CF0(0x52800 + alignment,0)`;
+  `0x8C0B0C48` frees it) and is CPU-, 2D-DMAC- and direct-LCDC-accessible.
+  Continuous LCDC double-buffering requires identical format, timing and
+  stride on both register sides (SH7724: only `MLDSA1R`/`MLDSA2R` may
+  differ); each side's scan start points at the buffer base while the
+  centered 2D-DMAC destination is base `+0x30`. An earlier layout scanned
+  side A from `0x0CA00030` and used a 480x320/stride-960 side B: flips
+  completed and RAM readback was pixel-exact, but the panel visibly rolled
+  and wrapped. The corrected layout with per-frame `MRS` switching
+  (`LDRCNTR.MRC=0`, polling `LDSR.MRS`) produces a stable non-rolling image
+  (verified in EX-Boy). Direct LCDC one-shot 480x320 transfers take
   477-485 ticks (~14.7 ms) in steady state with occasional completion
-  latency to 697-958 ticks. Moving content tears at both edges because
-  a direct LCDC one-shot starts asynchronously to panel scan;
-  CPU-timer pacing and waiting for LCDC frame-end do not align to
-  panel scan. A two-half partial-window pipeline shows a visible seam.
-  Continuous LCDC mode with side A/B registers and per-frame `MRS`
-  switching at frame completion (polling `LDSR.MRS`) avoids asynchronous
-  one-shot starts: 120 changing frames completed at 528-530-tick
-  intervals (about 62 fps) with 3% CPU presentation work and both
-  framebuffers pixel-exact; the panel-window command must be sent once
-  before scanout, not every frame. See `08-graphics.md`.
+  latency to 697-958 ticks, and tear because one-shot starts asynchronously
+  to panel scan; a two-half partial-window pipeline shows a visible seam.
+  The panel-window command must be sent once for 528x320 before continuous
+  scanout, not every frame. See `08-graphics.md`.
 - VEU and BEU become accessible with `MSTPCR2` bit 22 and bit 24
   cleared respectively. Both accept direct P3 addresses and perform
   pixel-exact 240x160 RGB565 P3-to-P3 copies: VEU in `0x1F` ticks (31,

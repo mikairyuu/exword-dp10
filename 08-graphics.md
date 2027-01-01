@@ -62,14 +62,18 @@
   add-in BSS aliases leaves all tested pixels unchanged. Direct LCDC
   config (`0x8C03D260`) supports custom stride (480 pixels), partial
   windows and full-frame updates. The 2D-DMAC scales RGB565 240x160 to
-  480x320 pixel-exactly into centered LCD physical `0x0CA00030` (about
-  5.0 ms standalone and 7.1-7.6 ms concurrently with LCDC scanout).
-  Double-buffering that framebuffer with a 480x320 RGB565 OS-heap
-  framebuffer in continuous LCDC mode, switching register sides at
+  480x320 pixel-exactly into centered LCD physical `0x0CA00030` (24-pixel
+  margins; about 5.0 ms standalone and 7.1-7.6 ms concurrently with LCDC
+  scanout). `0x0CA00030` is the 2D-DMAC destination offset, not the LCDC
+  scan start. For continuous LCDC double-buffering both register sides
+  must use the same full 528x320 geometry and 1056-byte stride (only
+  `MLDSA1R`/`MLDSA2R` may differ), with `MLDSA1R` pointing at each buffer's
+  base and the centered image written at base `+0x30`; switching sides at
   frame end (`LDRCNTR.MRC=0`, pending `MRS`, `LDSR.MRS` as the frame
-  boundary), sustains 120 changing frames with 119 completed flips,
-  528-530-tick frame intervals (~62 fps) and about 3% CPU presentation
-  work; both buffers read back pixel-exact. The older direct one-shot
+  boundary) then gives a stable non-rolling image (verified in EX-Boy).
+  An earlier layout that scanned from `0x0CA00030` and mixed a 480x320
+  960-byte-stride side B completed flips and read back pixel-exact in RAM
+  but rolled/wrapped visibly on the panel. The older direct one-shot
   path sustained 485 ticks/frame free-running or 547 ticks/frame with
   546-tick pacing but tears at both edges because its start is not
   panel-scan aligned. VEU and BEU are accessible with `MSTPCR2` bits 22
@@ -546,9 +550,11 @@ Main function-table entries (index/offset from `0x8C178FC8`):
   cleared, direct CH0 1:1 copies and `CH0CTRL.MX`/`MY` 2x magnification
   are pixel-exact inside LCD-framebuffer tiles. A full 240x160 RGB565 P3
   source at `0xD1000000` scales to 480x320 centered at LCD physical
-  `0x0CA00030` (24-pixel margins) with zero mismatches over all 153,600
-  pixels (`P00=0xF800`, center `0x001F`); the low-29 alias `0x11000000`
-  fails. A full CH0 transfer takes `0xA5`/`0xA6` ticks (~5.0-5.1 ms)
+  `0x0CA00030` (24-pixel margins, 528-pixel/1056-byte row stride) with
+  zero mismatches over all 153,600 pixels (`P00=0xF800`, center `0x001F`);
+  the low-29 alias `0x11000000` fails. This is a destination offset within
+  the 528x320 framebuffer; LCDC scanout starts at the framebuffer base
+  `0x0CA00000`. A full CH0 transfer takes `0xA5`/`0xA6` ticks (~5.0-5.1 ms)
   standalone (0xA0-0xA6 ticks, ~4.9-5.1 ms) and 232-250 ticks
   (~7.1-7.6 ms) during concurrent LCDC scanout. A 480x160 two-half
   partial-window pipeline shows a visible changing-frame seam.
@@ -569,37 +575,33 @@ Main function-table entries (index/offset from `0x8C178FC8`):
   occasional completion latency reaching 697-958 ticks. CPU reads of
   the LCD framebuffer at physical `0x0CA00030` fault; the P2 mapping
   `0xACA00030` reads correctly.
-- Heap double buffer `[HW]`: `0x8C0B0CF0(0x4B000,0)` allocates a second
-  480x320 RGB565 framebuffer from the OS P2 heap: pointer `0xADD3B000`,
-  physical `0x0DD3B000`, P2 heap break `0xADD3AC00 -> 0xADD86000`,
-  limit `0xADE20000`; `0x8C0B0C48` frees it and the bump break remains
-  `0xADD86000`. CPU read/write, 2D-DMAC scaling (`DFMT=0x03C00003`,
-  stride 960 bytes, zero mismatches, `0xA7` ticks) and direct LCDC
-  display all succeed. Scaling into the centered LCD framebuffer
-  (`DFMT=0x04200003`, stride 1056 bytes) also matches (`0xA0` ticks).
-- Double-buffered 300-frame presentation `[HW]`: while LCDC transfers
-  the current buffer, 2D-DMAC CH0 scales the next 240x160 P3 frame into
-  the other buffer. The test image is four color bands with a 16-pixel
-  white bar moving one source pixel per frame; source columns are
-  updated by CPU. In the free-running 300-frame loop all frames complete,
-  DMAC finishes before the overlapping LCDC transfer in all 299
-  overlapped frames, intervals are 484-700 ticks, average is 485
-  ticks/frame (~14.8 ms, 67.5 fps), and total is `0x238AF` ticks.
-  Concurrent 2D-DMAC takes 232-250 ticks (max `0xFA`); concurrent LCDC
-  takes 482-697 ticks (min `0x1E2`, average about 483). CPU presentation
-  work totals `0x15A4` ticks over 300 frames, 18.5 ticks/frame (~0.56 ms,
-  3% at 60 fps): source step/cache flush `0x13A5`, panel window `0x198`,
-  DMAC setup `0x1F`, LCDC setup `0x48`. With fixed 546-tick TMU pacing
-  over 300 frames, all frames complete, total is `0x28158` ticks,
-  average 547 ticks/frame (~16.7 ms, 59.9 fps), intervals vary 483-959
-  ticks, 255 of 299 intervals are more than 2 ticks late, max lateness
-  is 413 ticks, and total lateness is `0xCF53` (53,075 ticks). Paced
-  LCDC completion averages 540 ticks versus 483 free-running. Readback
-  matches both buffers. Both loops show no flicker, freeze or reboot,
-  but moving content tears at both leading and trailing edges (columns
-  appear and disappear progressively): a direct LCDC one-shot starts
-  without panel VSYNC/tearing-effect alignment, and CPU-timer pacing plus
-  LCDC frame-end waiting does not align the start to panel scan.
+- Heap double buffer `[HW]`: `0x8C0B0CF0(0x4B000,0)` returns a 480x320
+  RGB565 OS P2-heap buffer (`0xADD3B000`, physical `0x0DD3B000`), useful
+  as a scaling destination at stride 960 bytes (`DFMT=0x03C00003`).
+  That size/layout is not sufficient for LCDC continuous scanout: the
+  LCDC reads 528 pixels per line, so both sides need full 528x320 buffers
+  (`0x52800` bytes, stride 1056 bytes). The OS P2 heap also provides a
+  full-size second buffer via `0x8C0B0CF0(0x52800 + alignment,0)`, and
+  `0x8C0B0C48` releases it; CPU, 2D-DMAC (`DFMT` stride 1056) and LCDC
+  direct scanout all access that full-size buffer.
+- Double-buffered presentation timing and the rolling bug `[HW]`: a
+  300-frame timing/throughput loop with two 2D-DMAC-scaled buffers
+  measured free-running average 485 ticks/frame (~14.8 ms, 67.5 fps;
+  total `0x238AF` ticks) and 546-tick-paced average 547 ticks/frame
+  (~16.7 ms, 59.9 fps; total `0x28158` ticks). Concurrent 2D-DMAC took
+  232-250 ticks and concurrent LCDC 482-697 ticks. However, that early
+  loop programmed side A's LCDC start to `0x0CA00030` and used a 480x320
+  960-byte-stride side B, violating the SH7724 requirement that both
+  register sides have identical values except `MLDSA1R`/`MLDSA2R`. Both
+  RAM buffers still read back pixel-exact (`MIS0=MIS1=0`), but the panel
+  showed a visibly rolling/wrapping image. The corrected geometry scans
+  both full 528x320 buffers from their bases with stride 1056, writes the
+  centered 480x320 image at base `+0x30`, and is verified stable and
+  non-rolling in the EX-Boy add-in.
+- Direct LCDC one-shot starts are still asynchronous to panel scan; the
+  corrected continuous-mode side switching (`LDRCNTR.MRC=0`, `MRS`
+  selected per frame and observed in `LDSR.MRS`) is what removes tearing
+  and rolling in the live presentation path.
 - VEU/BEU clock gates and function `[HW]`: the public SH7724 labels
   (bit 2 VEU0, bit 24 IrDA) do not match hardware. With `MSTPCR2` at
   baseline `0x57DFF78C`, clearing bit 2 (`-> 0x57DFF788`), bit 4 (already
@@ -661,11 +663,21 @@ SH7734 2DG display-list drivers are separate references `[DOC]`.
     2D-DMAC and flipping `MRS` each frame completed 119 flips, no
     errors, 528-530-tick intervals (about 62 fps), total `0xF60E` ticks,
     flip-wait total `0x7886`, 2D-DMAC total `0x75E2` (max `0x10A`),
-    CPU presentation total `0x765` (3%). Both buffers read back
-    pixel-exact (`MIS0=MIS1=0`). Sending the panel-window command every
-    frame while scanout is active stalled it for about 259 ticks per
-    frame (31 fps, 26% CPU); sending it once before continuous scanout
-    removes the stall.
+    CPU presentation total `0x765` (3%). That run's RAM readback was
+    pixel-exact (`MIS0=MIS1=0`), but its displayed image rolled: it
+    programmed side A's start to `0x0CA00030` and side B with 960-byte
+    stride, while the panel's visible width is 528 pixels. The SH7724
+    requires all double-buffered registers except `MLDSA1R`/`MLDSA2R` to
+    match on both sides.
+  - Corrected continuous double-buffering uses two full 528x320 buffers
+    with stride 1056 on both sides, `MLDSA1R` at each buffer base, and the
+    centered 2D-DMAC output at base `+0x30`. The panel window is programmed
+    once for 528x320, `MLDSM1R.OS=0`, and `LDRCNTR.MRC=0` with per-frame
+    `MRS` requests. This produces a stable non-rolling image and was
+    verified on XD-G4800 in EX-Boy while running a GBA ROM.
+  - Sending the panel-window command every frame while scanout is active
+    stalled it for about 259 ticks per frame (31 fps, 26% CPU); sending it
+    once before continuous scanout removes the stall.
   - Side-switching is atomic at frame completion and avoids the
     asynchronous one-shot start that tears moving content. Restoring
     the LCDC registers and invoking the firmware full display update
