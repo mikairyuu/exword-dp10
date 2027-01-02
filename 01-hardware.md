@@ -398,6 +398,38 @@ evidence are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 
 - `0xA44B0014` low byte contains write-1-to-clear flags.
 
+## Touch panel `[HW][STATIC]`
+
+- Controller: ROHM touch converter (BU21029-like) on I2C0 (`0xA4470000`),
+  7-bit address `0x40`; hardware ID registers `0x0E`/`0x0F` read
+  `0x02`/`0x49`.
+- Firmware register/command helpers:
+
+  | Address | Signature | Role |
+  |---|---|---|
+  | `0x8C0A487C` | `(page, reg, value, flag)` | write converter register |
+  | `0x8C0A4948` | `(page, reg, &out)` | read converter register |
+  | `0x8C0A4A2A` | `(byte)` | write command (`0x80` starts/restarts scan) |
+  | `0x8C0A4C68` | `(buf[14])` | read 14 bytes from converter |
+
+- Firmware-configured registers: `CFR0=0x20`, `CFR1=0xA6`, `CFR2=0x5A`,
+  `CFR3=(low nibble of old value) | 0x50` (observed `0x52`), `LDO=0x77`.
+- Pen state is converter status register `0x0D` bit 2 (`0x04`): observed
+  `0x44` while touching and `0x40` when idle. `INTREQ00` at `0xA4140024`
+  read `0` while touching in both 8-bit and 32-bit accesses.
+- Reading register `0x0D` changes the converter's register pointer. Send
+  command `0x80` again before reading the coordinate block.
+- Coordinate block: first 8 bytes of the 14-byte read hold 12-bit
+  left-aligned `X`, `Y`, `Z1`, `Z2` in big-endian 16-bit words:
+  `raw = (b[2k] << 4) | (b[2k+1] >> 4)`. Converter `X` is panel vertical,
+  `Y` is panel horizontal; no inversion. Mapping to the 528x320 panel
+  (Dataplux DP10 calibration, verified against five targets on XD-G4800):
+
+  ```text
+  x = 0.15346 * rawY - 28.17    (clamp 0..527; rawY 184..3618)
+  y = 0.09043 * rawX - 26.58    (clamp 0..319; rawX 294..3822)
+  ```
+
 ## Timers and RTC `[HW][DOC]`
 
 - Six-channel 32-bit timer block at `0xA44D0000`; channels start at
@@ -448,7 +480,7 @@ evidence are in [`11-rgpvg-protocol.md`](11-rgpvg-protocol.md). `[HW]`
 | `0xA413FEC0` | RTC | 2-byte register spacing |
 | `0xA4150000` | CPG | clocks, module stop and `STBCR` at `+0x20` |
 | `0xA4410000` | serial/SCIF-style transport window | offsets `+0x00..+0x1C` used by the `FD800338` service functions |
-| `0xA4470000` | I2C0 | `+00` ICDR0, `+04` ICCR0, `+08` ICSR0, `+0C` ICIC0 |
+| `0xA4470000` | I2C0 | `+00` ICDR0, `+04` ICCR0, `+08` ICSR0, `+0C` ICIC0; touch converter at 7-bit `0x40` |
 | `0xA44A0000` | CMT compare-match timer | SH7724 layout |
 | `0xA44B0000` | KEYSC | key matrix |
 | `0xA44C0000` | Audio volume/control block | DY800-specific block |

@@ -40,8 +40,8 @@ XD-G4800.
 ## Contents
 
 1. [`01-hardware.md`](01-hardware.md) — device identity, CPU/core, clocks
-   and CPG decode, display/framebuffer alias, keyboard, timers/RTC, power
-   management, peripheral map, interrupt sources.
+   and CPG decode, display/framebuffer alias, keyboard, touch panel,
+   timers/RTC, power management, peripheral map, interrupt sources.
 2. [`02-addin-abi.md`](02-addin-abi.md) — `.d01` format, entry/exit contract,
    data/text windows, loader buffers and size limits, syscall dispatcher,
    verified syscalls, gateway stubs, exception entry.
